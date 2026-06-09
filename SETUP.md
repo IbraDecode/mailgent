@@ -1,6 +1,6 @@
-# Cloudflare Setup Guide for MailGent
+# Cloudflare Setup Guide for Mailgent
 
-This guide walks you through setting up the required Cloudflare resources to deploy and run MailGent.
+This guide walks you through setting up the required Cloudflare resources to deploy and run Mailgent.
 
 ## Prerequisites
 
@@ -14,7 +14,7 @@ This guide walks you through setting up the required Cloudflare resources to dep
 
 ### 1.1 D1 Database
 
-MailGent uses Cloudflare D1 for storing:
+Mailgent uses Cloudflare D1 for storing:
 - Inboxes, messages, threads, drafts
 - API keys and webhook configurations
 - Metadata and labels
@@ -37,7 +37,7 @@ wrangler d1 migrations apply mailgent-db --remote
 
 ### 1.2 R2 Bucket
 
-MailGent uses Cloudflare R2 for storing:
+Mailgent uses Cloudflare R2 for storing:
 - Raw email message bodies (`.eml` files)
 - Email attachments
 
@@ -49,7 +49,7 @@ wrangler r2 bucket create mailgent-storage
 
 ### 1.3 Queue
 
-MailGent uses Cloudflare Queues for webhook dispatch:
+Mailgent uses Cloudflare Queues for webhook dispatch:
 - Async delivery of webhook events
 - Retry logic for failed deliveries
 
@@ -125,7 +125,7 @@ To receive emails, set up Cloudflare Email Routing:
 2. Navigate to **Email** → **Email Routing**
 3. Create a routing rule:
    - **Custom address**: `your-inbox@yourdomain.com`
-   - **Destination**: Your MailGent worker URL
+   - **Destination**: Your Mailgent worker URL
 
 ### 4.2 Configure DNS
 

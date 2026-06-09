@@ -1,4 +1,4 @@
-# MailGent PRD
+# Mailgent PRD
 
 **Status**: Draft  
 **Last Updated**: 2025-06-09
@@ -7,7 +7,7 @@
 
 ## 1. Concept & Vision
 
-**MailGent** is an open-source, self-hosted email infrastructure for AI agents. It provides API-first email inboxes that allow autonomous agents to send, receive, and act upon emails — without requiring a SaaS subscription or cloud dependency.
+**Mailgent** is an open-source, self-hosted email infrastructure for AI agents. It provides API-first email inboxes that allow autonomous agents to send, receive, and act upon emails — without requiring a SaaS subscription or cloud dependency.
 
 Think of it as "AgentMail, but you run it yourself."
 
@@ -507,7 +507,7 @@ async function dispatchWebhook(webhook: Webhook, payload: WebhookPayload) {
 
 ### Why These Simplifications
 
-| AgentMail Feature | MailGent Approach | Reason |
+| AgentMail Feature | Mailgent Approach | Reason |
 |-------------------|-------------------|--------|
 | Multi-tenant (Pods) | Single-org | Self-hosted use case |
 | OTP Sign-up Flow | Pre-created API keys | No email verification needed |
@@ -519,8 +519,8 @@ async function dispatchWebhook(webhook: Webhook, payload: WebhookPayload) {
 
 ### Migration Path
 
-Users can switch from AgentMail to MailGent by:
-1. Changing base URL in SDK (`api.agentmail.to` → their MailGent deployment)
+Users can switch from AgentMail to Mailgent by:
+1. Changing base URL in SDK (`api.agentmail.to` → their Mailgent deployment)
 2. Updating API key
 3. Recreating inboxes (if using different domain)
 

@@ -1,5 +1,5 @@
 // ============================================================================
-// MailGent - Cloudflare Workers Entry Point
+// Mailgent - Cloudflare Workers Entry Point
 // ============================================================================
 
 import { Hono } from 'hono';

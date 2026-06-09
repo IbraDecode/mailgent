@@ -1,8 +1,8 @@
-# MailGent
+# Mailgent
 
 **Open-source email infrastructure for AI agents, running on Cloudflare Workers.**
 
-MailGent provides API-first email inboxes that allow autonomous agents to send, receive, and act upon emails — without requiring a SaaS subscription or cloud dependency.
+Mailgent provides API-first email inboxes that allow autonomous agents to send, receive, and act upon emails — without requiring a SaaS subscription or cloud dependency.
 
 > **Note**: This is an early-stage project. The API is designed for 80%+ compatibility with [AgentMail](https://www.agentmail.to), allowing for easy migration.
 

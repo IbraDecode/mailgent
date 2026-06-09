@@ -1,4 +1,4 @@
--- MailGent Database Schema
+-- Mailgent Database Schema
 -- Migration: 001_initial
 
 -- =============================================================================
