@@ -1,3 +1,5 @@
+<img width="2000" height="500" alt="image" src="https://github.com/user-attachments/assets/97c8a480-f5e2-42cd-9557-3d52741888c5" />
+
 # Mailgent
 
 **Open-source email infrastructure for AI agents, running on Cloudflare Workers.**
