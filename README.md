@@ -2,20 +2,36 @@
 
 # Mailgent
 
-**Open-source email infrastructure for AI agents, running on Cloudflare Workers.**
+> Open-source email infrastructure for AI agents, running on **Cloudflare Workers**. Send, receive, and act upon emails — no SaaS dependency, no servers to manage.
 
-Mailgent provides API-first email inboxes that allow autonomous agents to send, receive, and act upon emails — without requiring a SaaS subscription or cloud dependency.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6?logo=typescript&logoColor=white)](./src)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%2B%20R2-F38020?logo=cloudflare&logoColor=white)](./SETUP.md)
 
-> **Note**: This is an early-stage project. The API is designed for 80%+ compatibility with [AgentMail](https://www.agentmail.to), allowing for easy migration.
+**Jump to:** [Quick Start](#quick-start) · [Features](#features) · [API](#api) · [Architecture](#architecture) · [Install](#install) · [Development](#development)
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Quick Start](#quick-start)
+- [Install](#install)
+- [API](#api)
+- [Architecture](#architecture)
+- [Development](#development)
+- [Project Layout](#project-layout)
 
 ## Features
 
-- **API-First**: RESTful API with drop-in SDK compatibility
-- **Cloudflare-Native**: Built on Workers, D1, R2, and Queues
-- **Agent-Friendly**: Extracted reply content (no quoted history)
-- **Self-Hosted**: No servers to manage, no SaaS dependency
-- **Webhook Events**: Real-time notifications for incoming/outgoing emails
-- **Scheduled Sending**: Queue emails for future delivery
+| Feature | What you get | Deep dive |
+|---|---|---|
+| **API-First** | RESTful API with SDK compatibility | [below](#api) |
+| **Cloudflare-Native** | Built on Workers, D1, R2, Queues | [SETUP.md](./SETUP.md) |
+| **Agent-Friendly** | Extracted reply content, no quoted history | [below](#reply-reconstruction) |
+| **Self-Hosted** | No servers to manage, no SaaS dependency | Below |
+| **Webhook Events** | Real-time notifications for incoming/outgoing emails | [below](#webhooks) |
+| **Scheduled Sending** | Queue emails for future delivery | Coming soon |
 
 ## Quick Start
 
@@ -23,16 +39,16 @@ Mailgent provides API-first email inboxes that allow autonomous agents to send, 
 
 - Node.js 18+
 - Wrangler CLI (`npm install -g wrangler`)
-- Cloudflare account with Workers, D1, and R2 enabled
+- Cloudflare account with Workers, D1, R2 enabled
 
-### Setup
+### Install
 
-1. **Clone and install dependencies:**
 ```bash
 npm install
 ```
 
-2. **Configure Cloudflare resources:**
+### Configure Cloudflare resources
+
 ```bash
 # Create D1 database
 wrangler d1 create mailgent-db
@@ -42,38 +58,47 @@ wrangler r2 bucket create mailgent-storage
 
 # Create Queue (optional, for async webhooks)
 wrangler queues create mailgent-webhooks
-
-# Update wrangler.toml with your database ID and bucket name
-# See SETUP.md for detailed configuration instructions
 ```
 
-3. **Run migrations:**
+Update `wrangler.toml` with your database ID and bucket name. See [SETUP.md](./SETUP.md) for detailed configuration.
+
+### Run
+
 ```bash
-npm run db:migrate
+npm run db:migrate    # Apply D1 migrations
+npm run dev           # Start dev server
 ```
 
-4. **Start development server:**
-```bash
-npm run dev
-```
+### Create your first inbox
 
-5. **Create an API key:**
 ```bash
-# Via the API
+# Create an API key first
 curl -X POST http://localhost:8787/v0/auth/api-keys \
   -H "Content-Type: application/json" \
   -d '{"name": "my-first-key"}'
+
+# Create an inbox
+curl -X POST http://localhost:8787/v0/inboxes \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"username": "my-agent", "domain": "example.com"}'
 ```
 
-> **Tip**: For full Cloudflare setup instructions, see [SETUP.md](./SETUP.md)
+## Install
 
-## API Reference
+See [SETUP.md](./SETUP.md) for full Cloudflare setup instructions including:
+- D1 database creation and migrations
+- R2 bucket configuration
+- Queue setup (optional)
+- Email routing configuration
+
+## API
 
 Base URL: `/v0`
 
 ### Authentication
 
-All API endpoints (except email inbound) require authentication via Bearer token:
+All API endpoints require authentication via Bearer token:
 
 ```bash
 curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/inboxes
@@ -81,42 +106,61 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 
 > **Note**: API keys are only shown once at creation. Store them securely!
 
-### Endpoints
+### Inboxes
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| **Inboxes** |||
+| Method | Path | Purpose |
+|--------|------|---------|
 | `GET` | `/v0/inboxes` | List all inboxes |
 | `POST` | `/v0/inboxes` | Create inbox |
 | `GET` | `/v0/inboxes/:id` | Get inbox details |
 | `PATCH` | `/v0/inboxes/:id` | Update inbox |
 | `DELETE` | `/v0/inboxes/:id` | Delete inbox |
-| **Messages** |||
+
+### Messages
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/inboxes/:id/messages` | List messages |
+| `GET` | `/v0/inboxes/:id/messages/search` | Search messages |
 | `POST` | `/v0/inboxes/:id/messages/send` | Send email |
 | `POST` | `/v0/inboxes/:id/messages/:msgId/reply` | Reply to message |
 | `POST` | `/v0/inboxes/:id/messages/:msgId/reply-all` | Reply all |
 | `POST` | `/v0/inboxes/:id/messages/:msgId/forward` | Forward message |
-| `GET` | `/v0/inboxes/:id/messages` | List messages |
-| `GET` | `/v0/inboxes/:id/messages/search` | Search messages |
 | `GET` | `/v0/inboxes/:id/messages/:msgId` | Get message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
-| **Threads** |||
+
+### Threads
+
+| Method | Path | Purpose |
+|--------|------|---------|
 | `GET` | `/v0/inboxes/:id/threads` | List threads |
 | `GET` | `/v0/inboxes/:id/threads/:id` | Get thread with messages |
 | `PATCH` | `/v0/inboxes/:id/threads/:id` | Update thread labels |
 | `DELETE` | `/v0/inboxes/:id/threads/:id` | Delete thread |
-| **Drafts** |||
+
+### Drafts
+
+| Method | Path | Purpose |
+|--------|------|---------|
 | `GET` | `/v0/inboxes/:id/drafts` | List drafts |
 | `POST` | `/v0/inboxes/:id/drafts` | Create draft |
 | `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft |
-| **Webhooks** |||
-| `POST` | `/v0/webhooks` | Register webhook |
+
+### Webhooks
+
+| Method | Path | Purpose |
+|--------|------|---------|
 | `GET` | `/v0/webhooks` | List webhooks |
+| `POST` | `/v0/webhooks` | Register webhook |
 | `GET` | `/v0/webhooks/:id` | Get webhook |
 | `PATCH` | `/v0/webhooks/:id` | Update webhook |
 | `DELETE` | `/v0/webhooks/:id` | Delete webhook |
-| **Auth** |||
+
+### Auth
+
+| Method | Path | Purpose |
+|--------|------|---------|
 | `GET` | `/v0/auth/me` | Get current identity |
 | `GET` | `/v0/auth/api-keys` | List API keys |
 | `POST` | `/v0/auth/api-keys` | Create API key |
@@ -134,55 +178,14 @@ Webhooks can subscribe to these event types:
 | `message.delivered` | Email delivered confirmation |
 | `message.bounced` | Email bounced |
 | `message.complained` | Spam complaint |
-| `domain.verified` | Domain verification complete |
 
-### SDK Usage
+### Reply Reconstruction
 
-**TypeScript:**
-```typescript
-import { AgentMailClient } from 'mailgent';
+Mailgent extracts the new reply content and strips quoted history from incoming emails, giving AI agents clean context without the noise of previous conversation threads.
 
-const client = new AgentMailClient({
-  apiKey: process.env.MAILGENT_API_KEY,
-  baseUrl: 'https://your-worker.workers.dev',
-});
+### Webhooks
 
-// Create inbox
-const inbox = await client.inboxes.create({
-  username: 'my-agent',
-  domain: 'example.com',
-});
-
-// Send email
-await client.inboxes.messages.send(inbox.id, {
-  to: 'recipient@example.com',
-  subject: 'Hello',
-  text: 'This is a test email.',
-});
-
-// Reply to message
-await client.inboxes.messages.reply(inbox.id, messageId, {
-  text: 'Thanks for your message!',
-});
-```
-
-**Python:**
-```python
-from mailgent import AgentMail
-
-client = AgentMail(api_key=os.getenv("MAILGENT_API_KEY"))
-
-# Create inbox
-inbox = client.inboxes.create(username="my-agent", domain="example.com")
-
-# Send email
-client.inboxes.messages.send(
-    inbox_id=inbox.id,
-    to="recipient@example.com",
-    subject="Hello",
-    text="This is a test email.",
-)
-```
+Real-time notifications for email events. Configure webhook endpoints to receive events when emails are received, sent, bounced, or complained about.
 
 ## Architecture
 
@@ -208,15 +211,6 @@ client.inboxes.messages.send(
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Configuration
-
-### Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `MGENT_VERSION` | Version string (auto-set) |
-| `MGENT_INITIAL_API_KEY` | Initial API key hash |
-
 ### Cloudflare Resources
 
 - **D1 Database**: Stores inboxes, messages, threads, webhooks
@@ -226,20 +220,29 @@ client.inboxes.messages.send(
 ## Development
 
 ```bash
+# Install dependencies
+npm install
+
+# Run type checking
+npm run typecheck
+
+# Run linting
+npm run lint
+
 # Run tests
 npm test
 
-# Type checking
-npm run typecheck
-
-# Lint
-npm run lint
-
-# Build
+# Build for production
 npm run build
+
+# Apply D1 migrations
+npm run db:migrate
+
+# Start dev server
+npm run dev
 ```
 
-## Project Structure
+## Project Layout
 
 ```
 mailgent/
@@ -257,25 +260,9 @@ mailgent/
 └── package.json
 ```
 
-## Status
-
-**Roadmap:**
-
-- [x] Project scaffolding
-- [x] D1 schema
-- [x] Core API endpoints
-- [x] Email parsing/building
-- [x] Reply quote reconstruction
-- [x] Webhook system
-- [ ] Attachment support
-- [ ] Scheduled sending
-- [ ] Full-text search
-- [ ] SDKs (TS, Python)
-- [ ] Documentation
-
 ## License
 
-MIT
+[MIT](./LICENSE) © 2026 Ran Aroussi
 
 ---
 
