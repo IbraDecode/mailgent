@@ -1,0 +1,37 @@
+name = "mailgent"
+main = "src/index.ts"
+compatibility_date = "2024-04-15"
+node_compat = true
+
+# D1 Database
+[[d1_databases]]
+binding = "DB"
+database_name = "mailgent-db"
+database_id = "<your-database-id>"
+
+# R2 Bucket
+[[r2_buckets]]
+binding = "STORAGE"
+bucket_name = "mailgent-storage"
+
+# Queue for webhook dispatch
+[[queues]]
+binding = "WEBHOOK_QUEUE"
+queue = "mailgent-webhooks"
+
+# KV for API keys (optional, can use D1)
+# [[kv_namespaces]]
+# binding = "CACHE"
+# id = "<your-kv-id>"
+
+# Dev settings
+[dev]
+port = 8787
+local_protocol = "http"
+
+# Environment variables
+[vars]
+MGENT_VERSION = "0.1.0"
+
+# Production secrets (set via wrangler secret put)
+# MGENT_API_KEY_HASH - Hash of the initial API key

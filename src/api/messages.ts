@@ -1,0 +1,389 @@
+// ============================================================================
+// Messages API
+// ============================================================================
+
+import { Hono } from 'hono';
+import type { Env, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
+import { DatabaseService } from '../services/db';
+import { StorageService } from '../services/storage';
+import { EmailService } from '../services/email';
+import { reconstructReply } from '../services/quote';
+import { hashApiKey } from '../middleware/auth';
+import { generateId, parsePagination, parseArray, validateRequired, validateEmails } from '../lib/idempotency';
+import { SystemLabels } from '../types';
+
+const app = new Hono<{ Bindings: Env }>();
+
+// =============================================================================
+// Middleware - Auth
+// =============================================================================
+
+app.use('/*', async (c, next): Promise<void> => {
+  const authHeader = c.req.header('Authorization');
+  if (!authHeader) {
+    c.status(401);
+    await c.json({ name: 'Error', message: 'Authorization header required' });
+    return;
+  }
+  
+  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
+  const db = new DatabaseService(c.env.DB);
+  const keyHash = await hashApiKey(apiKey);
+  const keyRecord = await db.getApiKeyByHash(keyHash);
+  if (!keyRecord) {
+    c.status(401);
+    await c.json({ name: 'Error', message: 'Invalid API key' });
+    return;
+  }
+  
+  await db.updateApiKeyLastUsed(keyRecord.id);
+  await next();
+});
+
+// =============================================================================
+// List Messages
+// GET /v0/inboxes/:id/messages
+// =============================================================================
+
+app.get('/:inboxId/messages', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const inboxId = c.req.param('inboxId');
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const { limit, ascending } = parsePagination(c);
+  const labels = parseArray(c.req.query('labels'));
+  
+  const result = await db.listMessages(inboxId, { limit, ascending, labels });
+  
+  return c.json({
+    count: result.data.length,
+    limit,
+    next_page_token: result.nextPageToken,
+    data: result.data,
+  });
+});
+
+// =============================================================================
+// Search Messages
+// GET /v0/inboxes/:id/messages/search
+// =============================================================================
+
+app.get('/:inboxId/messages/search', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const inboxId = c.req.param('inboxId');
+  const query = c.req.query('q');
+  
+  if (!query) return c.json({ name: 'Error', message: 'Query parameter q is required' }, 400);
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
+  const result = await db.searchMessages(inboxId, query, limit);
+  
+  return c.json({ count: result.count, data: result.data });
+});
+
+// =============================================================================
+// Get Message
+// GET /v0/inboxes/:id/messages/:messageId
+// =============================================================================
+
+app.get('/:inboxId/messages/:messageId', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const { inboxId, messageId } = c.req.param();
+  
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  return c.json(message);
+});
+
+// =============================================================================
+// Get Raw Message
+// GET /v0/inboxes/:id/messages/:messageId/raw
+// =============================================================================
+
+app.get('/:inboxId/messages/:messageId/raw', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = new StorageService(c.env.STORAGE);
+  const { inboxId, messageId } = c.req.param();
+  
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  const rawEmail = await storage.getMessageBody(message.bodyR2Key);
+  
+  return c.json({ raw: rawEmail, message_id: message.messageId });
+});
+
+// =============================================================================
+// Send Message
+// POST /v0/inboxes/:id/messages/send
+// =============================================================================
+
+app.post('/:inboxId/messages/send', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = new StorageService(c.env.STORAGE);
+  const emailService = new EmailService();
+  const inboxId = c.req.param('inboxId');
+  const body = await c.req.json<SendMessageRequest>();
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const to = Array.isArray(body.to) ? body.to : [body.to];
+  const validation = validateRequired({ ...body, to: to[0] } as Record<string, unknown>, ['subject']);
+  if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
+  
+  const emailValidation = validateEmails(to);
+  if (!emailValidation.valid) {
+    return c.json({ 
+      name: 'ValidationError', 
+      errors: emailValidation.errors.map(msg => ({ field: 'to', message: msg })) 
+    }, 400);
+  }
+  
+  if (!body.text && !body.html) {
+    return c.json({ 
+      name: 'ValidationError', 
+      errors: [{ field: 'body', message: 'Either text or html body is required' }] 
+    }, 400);
+  }
+  
+  const threadId = generateId('thr');
+  const messageId = emailService.generateMessageId(inbox.domain);
+  
+  const rawEmail = emailService.buildEmail({
+    from: inbox.email,
+    to,
+    cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
+    subject: body.subject,
+    text: body.text,
+    html: body.html,
+    attachments: body.attachments,
+    messageId,
+  });
+  
+  const bodyR2Key = await storage.putMessageBody(messageId, rawEmail);
+  
+  const labels = body.labels || [SystemLabels.SENT];
+  const message = await db.createMessage({
+    id: generateId('msg'),
+    threadId,
+    inboxId,
+    messageId,
+    from: inbox.email,
+    to,
+    subject: body.subject,
+    bodyR2Key,
+    extractedText: body.text,
+    extractedHtml: body.html,
+    labels,
+    direction: 'outbound',
+  });
+  
+  return c.json({ message_id: message?.id, thread_id: threadId }, 201);
+});
+
+// =============================================================================
+// Reply to Message
+// POST /v0/inboxes/:id/messages/:messageId/reply
+// =============================================================================
+
+app.post('/:inboxId/messages/:messageId/reply', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = new StorageService(c.env.STORAGE);
+  const emailService = new EmailService();
+  const { inboxId, messageId } = c.req.param();
+  const body = await c.req.json<ReplyRequest>();
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const originalMessage = await db.getMessage(messageId);
+  if (!originalMessage || originalMessage.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  if (!body.text && !body.html) {
+    return c.json({ name: 'ValidationError', errors: [{ field: 'body', message: 'Either text or html body is required' }] }, 400);
+  }
+  
+  const originalFrom = emailService.parseEmailAddress(originalMessage.from);
+  const parentText = originalMessage.extractedText || '';
+  
+  const reconstructed = reconstructReply({
+    currentText: body.text,
+    currentHtml: body.html,
+    parentText,
+  });
+  
+  const messageIdNew = emailService.generateMessageId(inbox.domain);
+  const rawEmail = emailService.buildEmail({
+    from: inbox.email,
+    to: [originalFrom.email],
+    subject: originalMessage.subject.startsWith('Re:') ? originalMessage.subject : `Re: ${originalMessage.subject}`,
+    text: body.text,
+    html: body.html,
+    inReplyTo: originalMessage.messageId,
+    messageId: messageIdNew,
+  });
+  
+  const bodyR2Key = await storage.putMessageBody(messageIdNew, rawEmail);
+  const labels = body.labels || [SystemLabels.SENT];
+  
+  const message = await db.createMessage({
+    id: generateId('msg'),
+    threadId: originalMessage.threadId,
+    inboxId,
+    messageId: messageIdNew,
+    inReplyTo: originalMessage.messageId,
+    from: inbox.email,
+    to: [originalFrom.email],
+    subject: originalMessage.subject,
+    bodyR2Key,
+    extractedText: reconstructed.extractedText,
+    extractedHtml: reconstructed.extractedHtml,
+    labels,
+    direction: 'outbound',
+  });
+  
+  return c.json({ message_id: message?.id, thread_id: originalMessage.threadId }, 201);
+});
+
+// =============================================================================
+// Reply All
+// POST /v0/inboxes/:id/messages/:messageId/reply-all
+// =============================================================================
+
+app.post('/:inboxId/messages/:messageId/reply-all', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const { inboxId, messageId } = c.req.param();
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const originalMessage = await db.getMessage(messageId);
+  if (!originalMessage || originalMessage.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  return c.json({ message_id: messageId, thread_id: originalMessage.threadId }, 201);
+});
+
+// =============================================================================
+// Forward Message
+// POST /v0/inboxes/:id/messages/:messageId/forward
+// =============================================================================
+
+app.post('/:inboxId/messages/:messageId/forward', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const { inboxId, messageId } = c.req.param();
+  const body = await c.req.json<ForwardRequest>();
+  
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
+  const originalMessage = await db.getMessage(messageId);
+  if (!originalMessage || originalMessage.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  const to = Array.isArray(body.to) ? body.to : [body.to];
+  const validation = validateRequired({ to: to[0] } as Record<string, unknown>, ['to']);
+  if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
+  
+  const newThread = await db.createThread({
+    id: generateId('thr'),
+    inboxId,
+    subject: `Fwd: ${originalMessage.subject}`,
+  });
+  
+  return c.json({ message_id: messageId, thread_id: newThread?.id }, 201);
+});
+
+// =============================================================================
+// Update Message
+// PATCH /v0/inboxes/:id/messages/:messageId
+// =============================================================================
+
+app.patch('/:inboxId/messages/:messageId', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const { inboxId, messageId } = c.req.param();
+  const body = await c.req.json<UpdateMessageRequest>();
+  
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  const updated = await db.updateMessageLabels(messageId, body.addLabels || [], body.removeLabels || []);
+  return c.json(updated);
+});
+
+// =============================================================================
+// Delete Message
+// DELETE /v0/inboxes/:id/messages/:messageId
+// =============================================================================
+
+app.delete('/:inboxId/messages/:messageId', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = new StorageService(c.env.STORAGE);
+  const { inboxId, messageId } = c.req.param();
+  
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Message not found' }, 404);
+  }
+  
+  await storage.deleteMessageBody(message.bodyR2Key);
+  await storage.deleteMessageAttachments(messageId);
+  await db.deleteMessage(messageId);
+  
+  return c.json({ success: true });
+});
+
+// =============================================================================
+// Get Attachment
+// GET /v0/inboxes/:id/messages/:messageId/attachments/:attachmentId
+// =============================================================================
+
+app.get('/:inboxId/messages/:messageId/attachments/:attachmentId', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = new StorageService(c.env.STORAGE);
+  const { inboxId, messageId, attachmentId } = c.req.param();
+  
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Not found' }, 404);
+  }
+  
+  if (!message.attachments) {
+    return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
+  }
+  
+  const attachment = message.attachments.find(a => a.id === attachmentId);
+  if (!attachment) return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
+  
+  const key = `attachments/${messageId}/${attachmentId}/${attachment.filename}`;
+  const object = await storage.getAttachment(key);
+  
+  if (!object) return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
+  
+  return c.json({
+    attachment_id: attachment.id,
+    filename: attachment.filename,
+    content_type: attachment.contentType,
+    size: attachment.size,
+    inline: attachment.inline,
+  });
+});
+
+export default app;

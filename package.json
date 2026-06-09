@@ -1,0 +1,40 @@
+{
+  "name": "mailgent",
+  "version": "0.1.0",
+  "description": "Open-source email infrastructure for AI agents, running on Cloudflare Workers",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest",
+    "test:watch": "vitest --watch",
+    "test:coverage": "vitest --coverage",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --ext .ts",
+    "db:migrate": "wrangler d1 migrations apply mailgent-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply mailgent-db --remote"
+  },
+  "keywords": [
+    "email",
+    "ai-agents",
+    "cloudflare-workers",
+    "api-first"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250415.0",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "eslint": "^8.57.0",
+    "typescript": "^5.4.0",
+    "vitest": "^1.4.0",
+    "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "hono": "^4.6.0",
+    "nanoid": "^5.0.0"
+  }
+}
