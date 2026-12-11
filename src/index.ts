@@ -16,7 +16,7 @@ import authRoute from './api/auth';
 
 // Handlers
 import emailInboundHandler from './handlers/email-inbound';
-import webhookQueueHandler from './handlers/webhook-queue';
+import webhookQueueHandler, { processQueueMessage } from './handlers/webhook-queue';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -113,15 +113,27 @@ app.notFound((c) => {
 // Error Handler
 // =============================================================================
 
-app.onError((c, err) => {
+app.onError((err, c) => {
   console.error('Unhandled error:', err);
-  void err;
-  return (c as unknown as { json: (body: unknown, status?: number) => Response }).json({ name: 'Error', message: 'Internal server error' }, 500);
+  return c.json({ name: 'Error', message: 'Internal server error' }, 500);
 });
 
 // =============================================================================
 // Export for Cloudflare Workers
 // =============================================================================
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    for (const message of batch.messages) {
+      try {
+        await processQueueMessage(message.body as ArrayBuffer, env);
+        message.ack();
+      } catch (error) {
+        console.error('Queue message failed:', error);
+        message.retry();
+      }
+    }
+  },
+} satisfies ExportedHandler<Env>;
 export { emailInboundHandler, webhookQueueHandler };

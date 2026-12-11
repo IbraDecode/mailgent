@@ -282,7 +282,7 @@ export class DatabaseService {
           from_, to_, cc, bcc, subject,
           body_r2_key, attachments,
           extracted_text, extracted_html,
-          references, labels, direction,
+          "references", labels, direction,
           scheduled_for, draft_id,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -450,7 +450,7 @@ export class DatabaseService {
     const msg = this.mapMessage(row);
     // Extract preview from text (first 100 chars)
     const preview = msg.extractedText?.slice(0, 100) || msg.extractedText?.slice(0, 100);
-    const { bodyR2Key, attachments, extractedText, extractedHtml, ...rest } = msg;
+    const { bodyR2Key: _bodyR2Key, attachments: _attachments, extractedText: _extractedText, extractedHtml: _extractedHtml, ...rest } = msg;
     return {
       ...rest,
       preview,

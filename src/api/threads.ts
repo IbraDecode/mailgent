@@ -14,11 +14,10 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
+app.use('/*', async (c, next): Promise<Response | void> => {
   const authHeader = c.req.header('Authorization');
   if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
+    return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
     return;
   }
   
@@ -27,8 +26,7 @@ app.use('/*', async (c, next): Promise<void> => {
   const keyHash = await hashApiKey(apiKey);
   const keyRecord = await db.getApiKeyByHash(keyHash);
   if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
+    return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
     return;
   }
   

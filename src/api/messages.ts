@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { StorageService } from '../services/storage';
+import { createStorage } from '../services/storage';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { hashApiKey } from '../middleware/auth';
@@ -18,11 +18,10 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
+app.use('/*', async (c, next): Promise<Response | void> => {
   const authHeader = c.req.header('Authorization');
   if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
+    return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
     return;
   }
   
@@ -31,8 +30,7 @@ app.use('/*', async (c, next): Promise<void> => {
   const keyHash = await hashApiKey(apiKey);
   const keyRecord = await db.getApiKeyByHash(keyHash);
   if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
+    return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
     return;
   }
   
@@ -110,7 +108,7 @@ app.get('/:inboxId/messages/:messageId', async (c) => {
 
 app.get('/:inboxId/messages/:messageId/raw', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const { inboxId, messageId } = c.req.param();
   
   const message = await db.getMessage(messageId);
@@ -130,7 +128,7 @@ app.get('/:inboxId/messages/:messageId/raw', async (c) => {
 
 app.post('/:inboxId/messages/send', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const emailService = new EmailService();
   const inboxId = c.req.param('inboxId');
   const body = await c.req.json<SendMessageRequest>();
@@ -158,6 +156,7 @@ app.post('/:inboxId/messages/send', async (c) => {
   }
   
   const threadId = generateId('thr');
+  await db.createThread({ id: threadId, inboxId, subject: body.subject });
   const messageId = emailService.generateMessageId(inbox.domain);
   
   const rawEmail = emailService.buildEmail({
@@ -199,7 +198,7 @@ app.post('/:inboxId/messages/send', async (c) => {
 
 app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const emailService = new EmailService();
   const { inboxId, messageId } = c.req.param();
   const body = await c.req.json<ReplyRequest>();
@@ -335,7 +334,7 @@ app.patch('/:inboxId/messages/:messageId', async (c) => {
 
 app.delete('/:inboxId/messages/:messageId', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const { inboxId, messageId } = c.req.param();
   
   const message = await db.getMessage(messageId);
@@ -357,7 +356,7 @@ app.delete('/:inboxId/messages/:messageId', async (c) => {
 
 app.get('/:inboxId/messages/:messageId/attachments/:attachmentId', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const { inboxId, messageId, attachmentId } = c.req.param();
   
   const message = await db.getMessage(messageId);

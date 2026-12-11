@@ -1,36 +1,113 @@
 // ============================================================================
-// Storage Service - R2 Operations
+// Storage Service - S3-compatible object storage
 // ============================================================================
 
-import type { R2Bucket } from '@cloudflare/workers-types';
+import { AwsClient } from 'aws4fetch';
+
+export interface S3StorageConfig {
+  endpoint: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  region: string;
+  bucket: string;
+}
+
+// Minimal shape shared by the S3 object listing responses
+interface S3ListResponse {
+  ListBucketResult?: {
+    Contents?: Array<{ Key: string }>;
+    IsTruncated?: string | boolean;
+    NextContinuationToken?: string;
+  };
+}
 
 export class StorageService {
-  constructor(private bucket: R2Bucket) {}
+  private client: AwsClient;
+  private endpoint: string;
+  private bucket: string;
+
+  constructor(config: S3StorageConfig) {
+    this.client = new AwsClient({
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+      region: config.region,
+      service: 's3',
+    });
+    this.endpoint = config.endpoint.replace(/\/+$/, '');
+    this.bucket = config.bucket;
+  }
+
+  private objectUrl(key: string): string {
+    const encoded = key.split('/').map(encodeURIComponent).join('/');
+    return `${this.endpoint}/${this.bucket}/${encoded}`;
+  }
+
+  private async put(rawKey: string, body: string | ArrayBuffer, contentType: string): Promise<string> {
+    const res = await this.client.fetch(this.objectUrl(rawKey), {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body,
+    });
+    if (!res.ok) {
+      throw new Error(`Storage PUT failed (${res.status}): ${await res.text()}`);
+    }
+    return rawKey;
+  }
+
+  private async get(key: string): Promise<Response | null> {
+    const res = await this.client.fetch(this.objectUrl(key));
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`Storage GET failed (${res.status}): ${await res.text()}`);
+    }
+    return res;
+  }
+
+  private async remove(key: string): Promise<void> {
+    const res = await this.client.fetch(this.objectUrl(key), { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) {
+      throw new Error(`Storage DELETE failed (${res.status}): ${await res.text()}`);
+    }
+  }
+
+  private async list(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const params = new URLSearchParams({ 'list-type': '2', prefix });
+      if (token) params.set('continuation-token', token);
+      const res = await this.client.fetch(
+        `${this.endpoint}/${this.bucket}?${params.toString()}`
+      );
+      if (!res.ok) {
+        throw new Error(`Storage LIST failed (${res.status}): ${await res.text()}`);
+      }
+      const data = (await res.json()) as S3ListResponse;
+      const result = data.ListBucketResult;
+      for (const item of result?.Contents ?? []) keys.push(item.Key);
+      token =
+        result?.IsTruncated === 'true' || result?.IsTruncated === true
+          ? result.NextContinuationToken
+          : undefined;
+    } while (token);
+    return keys;
+  }
 
   // =============================================================================
   // Message Bodies
   // =============================================================================
 
   async putMessageBody(messageId: string, rawEmail: string): Promise<string> {
-    const key = `messages/${messageId}`;
-    await this.bucket.put(key, rawEmail, {
-      httpMetadata: {
-        contentType: 'message/rfc822',
-      },
-    });
-    return key;
+    return this.put(`messages/${messageId}`, rawEmail, 'message/rfc822');
   }
 
   async getMessageBody(key: string): Promise<string | null> {
-    const object = await this.bucket.get(key);
-    if (!object) return null;
-    
-    const text = await object.text();
-    return text;
+    const res = await this.get(key);
+    return res ? res.text() : null;
   }
 
   async deleteMessageBody(key: string): Promise<void> {
-    await this.bucket.delete(key);
+    await this.remove(key);
   }
 
   // =============================================================================
@@ -44,32 +121,39 @@ export class StorageService {
     data: ArrayBuffer,
     contentType: string
   ): Promise<string> {
-    const key = `attachments/${messageId}/${attachmentId}/${filename}`;
-    await this.bucket.put(key, data, {
-      httpMetadata: {
-        contentType,
-      },
-    });
-    return key;
+    return this.put(
+      `attachments/${messageId}/${attachmentId}/${filename}`,
+      data,
+      contentType
+    );
   }
 
-  async getAttachment(key: string): Promise<R2Object | null> {
-    return this.bucket.get(key);
+  // Returns the attachment body and content type, or null when missing
+  async getAttachment(key: string): Promise<{ body: ArrayBuffer; contentType: string } | null> {
+    const res = await this.get(key);
+    if (!res) return null;
+    return {
+      body: await res.arrayBuffer(),
+      contentType: res.headers.get('content-type') || 'application/octet-stream',
+    };
   }
 
   async deleteAttachment(key: string): Promise<void> {
-    await this.bucket.delete(key);
+    await this.remove(key);
   }
 
   // =============================================================================
   // Generate Signed URL (for attachment downloads)
   // =============================================================================
 
-  async generateSignedUrl(key: string, _expiresIn = 3600): Promise<string> {
-    // Note: R2 doesn't have built-in signed URLs in Workers
-    // For production, you'd use a different approach
-    // This is a placeholder - implement based on your needs
-    return key;
+  async generateSignedUrl(key: string, expiresIn = 3600): Promise<string> {
+    const url = new URL(this.objectUrl(key));
+    url.searchParams.set('X-Amz-Expires', String(expiresIn));
+    const signed = await this.client.sign(url.toString(), {
+      method: 'GET',
+      aws: { signQuery: true },
+    });
+    return signed.url;
   }
 
   // =============================================================================
@@ -77,21 +161,32 @@ export class StorageService {
   // =============================================================================
 
   async listAttachments(messageId: string): Promise<string[]> {
-    const prefix = `attachments/${messageId}/`;
-    const objects = await this.bucket.list({ prefix });
-    return objects.objects.map(o => o.key);
+    return this.list(`attachments/${messageId}/`);
   }
 
   async deleteMessageAttachments(messageId: string): Promise<void> {
-    const prefix = `attachments/${messageId}/`;
-    const objects = await this.bucket.list({ prefix });
-    
-    // Delete in batches of 100
-    const keys = objects.objects.map(o => o.key);
-    if (keys.length > 0) {
-      await this.bucket.delete(keys);
+    const keys = await this.list(`attachments/${messageId}/`);
+    for (const key of keys) {
+      await this.remove(key);
     }
   }
+}
+
+// Build a StorageService from the worker's environment bindings
+export function createStorage(env: {
+  S3_ENDPOINT: string;
+  S3_BUCKET: string;
+  S3_REGION: string;
+  S3_ACCESS_KEY_ID: string;
+  S3_SECRET_ACCESS_KEY: string;
+}): StorageService {
+  return new StorageService({
+    endpoint: env.S3_ENDPOINT,
+    bucket: env.S3_BUCKET,
+    region: env.S3_REGION,
+    accessKeyId: env.S3_ACCESS_KEY_ID,
+    secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+  });
 }
 
 // Helper to get attachment info from key

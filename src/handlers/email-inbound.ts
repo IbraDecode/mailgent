@@ -6,7 +6,7 @@
 import { Context } from 'hono';
 import type { Env, WebhookPayload } from '../types';
 import { DatabaseService } from '../services/db';
-import { StorageService } from '../services/storage';
+import { createStorage } from '../services/storage';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { generateId } from '../lib/idempotency';
@@ -16,7 +16,7 @@ const MAX_FAILURES = 5;
 
 export default async function emailInboundHandler(c: Context<{ Bindings: Env }>) {
   const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const storage = createStorage(c.env);
   const emailService = new EmailService();
   
   try {

@@ -27,12 +27,11 @@ export async function hashApiKey(apiKey: string): Promise<string> {
 export function authMiddleware(env: Env) {
   const db = new DatabaseService(env.DB);
 
-  return async (c: Context, next: Next): Promise<void> => {
+  return async (c: Context, next: Next): Promise<Response | void> => {
     const authHeader = c.req.header('Authorization');
     
     if (!authHeader) {
-      c.status(401);
-      await c.json({ name: 'Error', message: 'Authorization header required' });
+      return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
       return;
     }
 
@@ -42,8 +41,7 @@ export function authMiddleware(env: Env) {
     }
 
     if (!apiKey) {
-      c.status(401);
-      await c.json({ name: 'Error', message: 'API key required' });
+      return c.json({ name: 'Error', message: 'API key required' }, 401);
       return;
     }
 
@@ -51,8 +49,7 @@ export function authMiddleware(env: Env) {
     const keyRecord = await db.getApiKeyByHash(keyHash);
 
     if (!keyRecord) {
-      c.status(401);
-      await c.json({ name: 'Error', message: 'Invalid API key' });
+      return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
       return;
     }
 
@@ -74,7 +71,7 @@ export function authMiddleware(env: Env) {
 export function optionalAuthMiddleware(env: Env) {
   const db = new DatabaseService(env.DB);
 
-  return async (c: Context, next: Next): Promise<void> => {
+  return async (c: Context, next: Next): Promise<Response | void> => {
     const authHeader = c.req.header('Authorization');
     
     if (!authHeader) {

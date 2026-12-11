@@ -169,14 +169,12 @@ export class EmailService {
   // =============================================================================
 
   parseEmailAddress(input: string): { name?: string; email: string } {
-    const match = input.match(/^(?:"?([^"]*)"?\s?)?<?([^>]+)>?$/);
-    if (match) {
-      return {
-        name: match[1]?.trim() || undefined,
-        email: match[2].trim().toLowerCase(),
-      };
+    const angle = input.match(/^(.*?)<([^>]+)>\s*$/);
+    if (angle) {
+      const name = angle[1].trim().replace(/^"|"$/g, '').trim();
+      return { name: name || undefined, email: angle[2].trim().toLowerCase() };
     }
-    return { email: input.toLowerCase() };
+    return { email: input.trim().toLowerCase() };
   }
 
   // =============================================================================

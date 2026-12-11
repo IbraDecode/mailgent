@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS messages (
   extracted_html TEXT,
   
   -- Threading
-  references TEXT, -- JSON array of Message-IDs
+  "references" TEXT, -- JSON array of Message-IDs
   
   -- Status
   labels TEXT NOT NULL DEFAULT '[]',
@@ -158,7 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_webhooks_client_id ON webhooks(client_id) WHERE c
 
 -- =============================================================================
 -- Webhook Events (for idempotency and audit)
-// =============================================================================
+-- =============================================================================
 
 CREATE TABLE IF NOT EXISTS webhook_events (
   id TEXT PRIMARY KEY,
@@ -173,13 +173,12 @@ CREATE INDEX IF NOT EXISTS idx_webhook_events_message ON webhook_events(message_
 
 -- =============================================================================
 -- Full-text search support (using SQLite FTS5)
-// =============================================================================
+-- =============================================================================
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   subject,
   from_,
   to_,
-  text,
   extracted_text,
   content='messages',
   content_rowid='rowid'
@@ -187,18 +186,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 
 -- Triggers to keep FTS in sync
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-  INSERT INTO messages_fts(rowid, subject, from_, to_, text, extracted_text)
-  VALUES (NEW.rowid, NEW.subject, NEW.from_, NEW.to_, NEW.text, NEW.extracted_text);
+  INSERT INTO messages_fts(rowid, subject, from_, to_, extracted_text)
+  VALUES (NEW.rowid, NEW.subject, NEW.from_, NEW.to_, NEW.extracted_text);
 END;
 
 CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, subject, from_, to_, text, extracted_text)
-  VALUES ('delete', OLD.rowid, OLD.subject, OLD.from_, OLD.to_, OLD.text, OLD.extracted_text);
+  INSERT INTO messages_fts(messages_fts, rowid, subject, from_, to_, extracted_text)
+  VALUES ('delete', OLD.rowid, OLD.subject, OLD.from_, OLD.to_, OLD.extracted_text);
 END;
 
 CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
-  INSERT INTO messages_fts(messages_fts, rowid, subject, from_, to_, text, extracted_text)
-  VALUES ('delete', OLD.rowid, OLD.subject, OLD.from_, OLD.to_, OLD.text, OLD.extracted_text);
-  INSERT INTO messages_fts(rowid, subject, from_, to_, text, extracted_text)
-  VALUES (NEW.rowid, NEW.subject, NEW.from_, NEW.to_, NEW.text, NEW.extracted_text);
+  INSERT INTO messages_fts(messages_fts, rowid, subject, from_, to_, extracted_text)
+  VALUES ('delete', OLD.rowid, OLD.subject, OLD.from_, OLD.to_, OLD.extracted_text);
+  INSERT INTO messages_fts(rowid, subject, from_, to_, extracted_text)
+  VALUES (NEW.rowid, NEW.subject, NEW.from_, NEW.to_, NEW.extracted_text);
 END;
