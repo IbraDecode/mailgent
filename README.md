@@ -116,6 +116,18 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `PATCH` | `/v0/inboxes/:id` | Update inbox |
 | `DELETE` | `/v0/inboxes/:id` | Delete inbox |
 
+### Domains
+
+A non-default inbox domain must be registered and verified first.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/domains` | List domains |
+| `POST` | `/v0/domains` | Register a domain |
+| `GET` | `/v0/domains/:id` | Get domain details |
+| `PATCH` | `/v0/domains/:id` | Update status (`pending`, `verified`, `disabled`) |
+| `DELETE` | `/v0/domains/:id` | Delete a domain (409 while inboxes use it) |
+
 ### Messages
 
 | Method | Path | Purpose |
