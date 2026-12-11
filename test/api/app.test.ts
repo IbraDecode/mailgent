@@ -1,0 +1,195 @@
+// Integration tests for the HTTP API routes, running the real Hono app
+// against a SQLite-backed D1 stub and an in-memory storage stub.
+import { describe, it, expect, beforeEach } from 'vitest';
+import app from '../../src/index';
+import { createTestEnv, seedApiKey, authHeader } from '../helpers/env';
+
+type TestEnv = import('../helpers/env').TestEnv;
+
+async function request(env: TestEnv, path: string, init: RequestInit = {}) {
+  const res = await app.fetch(new Request(`http://localhost${path}`, init), env as never);
+  const text = await res.text();
+  let body: any = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // not JSON
+  }
+  return { status: res.status, body };
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+let env: TestEnv;
+let key: string;
+let headers: Record<string, string>;
+
+beforeEach(async () => {
+  env = await createTestEnv();
+  ({ key } = await seedApiKey(env));
+  headers = authHeader(key);
+});
+
+async function createInbox(username = 'agent') {
+  const res = await request(env, '/v0/inboxes', {
+    ...json({ username, domain: 'example.com' }),
+    headers: { ...headers, 'Content-Type': 'application/json' },
+  });
+  return res.body;
+}
+
+describe('Auth API', () => {
+  it('rejects requests without an API key', async () => {
+    const res = await request(env, '/v0/auth/me');
+    expect(res.status).toBe(401);
+  });
+
+  it('returns the current identity', async () => {
+    const res = await request(env, '/v0/auth/me', { headers });
+    expect(res.status).toBe(200);
+    expect(res.body.api_key_id).toBeTruthy();
+  });
+
+  it('creates, lists and deletes API keys', async () => {
+    const created = await request(env, '/v0/auth/api-keys', {
+      ...json({ name: 'second' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.key).toMatch(/^mg_/);
+
+    const list = await request(env, '/v0/auth/api-keys', { headers });
+    expect(list.body.count).toBeGreaterThanOrEqual(2);
+
+    const del = await request(env, `/v0/auth/api-keys/${created.body.id}`, {
+      method: 'DELETE',
+      headers,
+    });
+    expect(del.status).toBe(200);
+  });
+
+  it('validates the key name', async () => {
+    const res = await request(env, '/v0/auth/api-keys', {
+      ...json({}),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects an invalid key', async () => {
+    const res = await request(env, '/v0/auth/me', { headers: authHeader('nope') });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('Inboxes API', () => {
+  it('creates, reads, updates, lists and deletes an inbox', async () => {
+    const inbox = await createInbox();
+    expect(inbox.email).toBe('agent@example.com');
+
+    const got = await request(env, `/v0/inboxes/${inbox.id}`, { headers });
+    expect(got.body.username).toBe('agent');
+
+    const patched = await request(env, `/v0/inboxes/${inbox.id}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display_name: 'Agent One' }),
+    });
+    expect(patched.status).toBe(200);
+
+    const list = await request(env, '/v0/inboxes', { headers });
+    expect(list.body.count).toBe(1);
+
+    const del = await request(env, `/v0/inboxes/${inbox.id}`, { method: 'DELETE', headers });
+    expect(del.status).toBe(200);
+
+    const missing = await request(env, `/v0/inboxes/${inbox.id}`, { headers });
+    expect(missing.status).toBe(404);
+  });
+
+  it('returns 404 for an unknown inbox', async () => {
+    const res = await request(env, '/v0/inboxes/ibx_nope', { headers });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('Messages API', () => {
+  it('sends a message, stores the body, lists it and reads it back', async () => {
+    const inbox = await createInbox();
+
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Hi', text: 'hello' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.message_id).toBeTruthy();
+
+    // The raw body was written to storage
+    expect(env.STORAGE.objects.size).toBe(1);
+
+    const list = await request(env, `/v0/inboxes/${inbox.id}/messages`, { headers });
+    expect(list.body.count).toBe(1);
+
+    const raw = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/raw`, { headers });
+    expect(raw.body.raw).toContain('hello');
+  });
+
+  it('validates the recipient and the body', async () => {
+    const inbox = await createInbox();
+    const badTo = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['not-an-email'], subject: 'Hi', text: 'x' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(badTo.status).toBe(400);
+
+    const noBody = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Hi' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(noBody.status).toBe(400);
+  });
+});
+
+describe('Threads and drafts', () => {
+  it('lists threads after sending a message', async () => {
+    const inbox = await createInbox();
+    await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Thread', text: 'x' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    const threads = await request(env, `/v0/inboxes/${inbox.id}/threads`, { headers });
+    expect(threads.body.count).toBe(1);
+  });
+
+  it('creates and lists drafts', async () => {
+    const inbox = await createInbox();
+    const created = await request(env, `/v0/inboxes/${inbox.id}/drafts`, {
+      ...json({ to: ['user@example.org'], subject: 'Draft', text: 'body' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(created.status).toBe(201);
+
+    const list = await request(env, `/v0/inboxes/${inbox.id}/drafts`, { headers });
+    expect(list.body.count).toBe(1);
+  });
+});
+
+describe('Webhooks API', () => {
+  it('creates, lists and deletes a webhook', async () => {
+    const created = await request(env, '/v0/webhooks', {
+      ...json({ url: 'https://example.org/hook', eventTypes: ['message.received'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(created.status).toBe(201);
+
+    const list = await request(env, '/v0/webhooks', { headers });
+    expect(list.body.count).toBe(1);
+
+    const del = await request(env, `/v0/webhooks/${created.body.id}`, { method: 'DELETE', headers });
+    expect(del.status).toBe(200);
+  });
+});

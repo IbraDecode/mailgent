@@ -172,7 +172,8 @@ export class StorageService {
   }
 }
 
-// Build a StorageService from the worker's environment bindings
+// Build a StorageService from the worker's environment bindings.
+// A StorageService instance may be supplied directly (used by tests).
 export function createStorage(env: {
   S3_ENDPOINT: string;
   S3_BUCKET: string;
@@ -180,6 +181,8 @@ export function createStorage(env: {
   S3_ACCESS_KEY_ID: string;
   S3_SECRET_ACCESS_KEY: string;
 }): StorageService {
+  const injected = (env as { STORAGE?: StorageService }).STORAGE;
+  if (injected) return injected as StorageService;
   return new StorageService({
     endpoint: env.S3_ENDPOINT,
     bucket: env.S3_BUCKET,

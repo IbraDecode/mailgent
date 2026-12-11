@@ -72,7 +72,7 @@ app.post('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const body = await c.req.json<CreateWebhookRequest>();
   
-  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'event_types']);
+  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'eventTypes']);
   if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   
   try {
