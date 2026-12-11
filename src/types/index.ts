@@ -6,6 +6,8 @@
 export interface Env {
   DB: D1Database;
   WEBHOOK_QUEUE: Queue;
+  // Optional: Cloudflare Email Routing send binding for outbound delivery
+  SEND_EMAIL?: SendEmail;
   // S3-compatible object storage
   S3_ENDPOINT: string;
   S3_BUCKET: string;

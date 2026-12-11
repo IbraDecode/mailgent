@@ -5,10 +5,13 @@ dikerjakan sendiri-sendiri.
 
 ## Integrasi email nyata
 
-- **Inbound**: sambungkan Cloudflare Email Routing ke worker (`email()`
-  handler menerima `EmailMessage`), bukan endpoint HTTP `/inbound`.
-- **Outbound**: kirim email lewat provider SMTP/API (mis. Resend, Postmark,
-  Amazon SES) - saat ini `messages/send` hanya menyimpan pesan.
+- [x] **Inbound**: handler `email()` untuk Cloudflare Email Routing sudah ada
+  (dibagi dengan endpoint HTTP `/inbound`); tinggal mengaktifkan Email Routing
+  di dashboard untuk domain produksi.
+- [x] **Outbound**: bila binding `send_email` tersedia, `messages/send`
+  mengirim lewat Cloudflare; tanpa binding pesan hanya disimpan
+  (`delivered: false`). Aktifkan binding di `wrangler.toml` bila domain sudah
+  punya Email Routing.
 - **DKIM/SPF/DMARC**: generate pasangan kunci per domain, tampilkan record DNS
   yang dibutuhkan, verifikasi otomatis status domain.
 

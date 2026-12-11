@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import emailInboundHandler from '../../src/handlers/email-inbound';
 import { processQueueMessage } from '../../src/handlers/webhook-queue';
+import worker from '../../src/index';
 import { createTestEnv, type TestEnv } from '../helpers/env';
 
 function inboundApp() {
@@ -134,6 +135,43 @@ describe('Inbound email handler', () => {
 
     const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_2']);
     expect(Number(row.rows[0].consecutive_failures)).toBe(1);
+  });
+});
+
+describe('Email Routing email() handler', () => {
+  function fakeMessage(raw: string, to = 'agent@example.com') {
+    return {
+      from: 'sender@example.org',
+      to,
+      raw: new Blob([raw]).stream(),
+      headers: new Headers(),
+      rawSize: raw.length,
+      setReject: vi.fn(),
+      forward: vi.fn(),
+      reply: vi.fn(),
+    } as unknown as ForwardableEmailMessage;
+  }
+
+  it('stores an inbound message and does not reject it', async () => {
+    const message = fakeMessage(rawEmail());
+    await (worker as { email: (m: ForwardableEmailMessage, e: TestEnv) => Promise<void> }).email(
+      message,
+      env
+    );
+
+    expect(message.setReject).not.toHaveBeenCalled();
+    const row = await env.DB._client.execute('SELECT subject FROM messages');
+    expect(row.rows).toHaveLength(1);
+  });
+
+  it('rejects mail for an unknown inbox', async () => {
+    const message = fakeMessage(rawEmail({ To: 'nobody@example.com' }), 'nobody@example.com');
+    await (worker as { email: (m: ForwardableEmailMessage, e: TestEnv) => Promise<void> }).email(
+      message,
+      env
+    );
+
+    expect(message.setReject).toHaveBeenCalledWith('Inbox not found');
   });
 });
 

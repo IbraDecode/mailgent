@@ -1,6 +1,6 @@
 // Integration tests for the HTTP API routes, running the real Hono app
 // against a SQLite-backed D1 stub and an in-memory storage stub.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import app from '../../src/index';
 import { createTestEnv, seedApiKey, authHeader } from '../helpers/env';
 
@@ -146,6 +146,38 @@ describe('Messages API', () => {
 
     const raw = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/raw`, { headers });
     expect(raw.body.raw).toContain('hello');
+  });
+
+  it('delivers through the send_email binding when configured', async () => {
+    const inbox = await createInbox();
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Out', text: 'hi' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    expect(sent.status).toBe(201);
+    expect(sent.body.delivered).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: 'agent@example.com',
+        to: ['user@example.org'],
+        subject: 'Out',
+        text: 'hi',
+      })
+    );
+  });
+
+  it('reports delivered=false when no send_email binding exists', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Out', text: 'hi' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.delivered).toBe(false);
   });
 
   it('validates the recipient and the body', async () => {

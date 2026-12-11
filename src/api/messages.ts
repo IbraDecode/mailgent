@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import type { Env, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { createStorage } from '../services/storage';
+import { sendOutboundEmail } from '../services/outbound';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { hashApiKey } from '../middleware/auth';
@@ -188,7 +189,19 @@ app.post('/:inboxId/messages/send', async (c) => {
     direction: 'outbound',
   });
   
-  return c.json({ message_id: message?.id, thread_id: threadId }, 201);
+  // Deliver when the deployment has a send_email binding configured
+  const delivery = await sendOutboundEmail(c.env, {
+    from: inbox.email,
+    to,
+    subject: body.subject,
+    text: body.text,
+    html: body.html,
+  });
+  
+  return c.json(
+    { message_id: message?.id, thread_id: threadId, delivered: delivery.delivered },
+    201
+  );
 });
 
 // =============================================================================

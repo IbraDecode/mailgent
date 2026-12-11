@@ -15,15 +15,23 @@ import { SystemLabels } from '../types';
 const MAX_FAILURES = 5;
 
 export default async function emailInboundHandler(c: Context<{ Bindings: Env }>) {
-  const db = new DatabaseService(c.env.DB);
-  const storage = createStorage(c.env);
+  const rawEmail = await c.req.text();
+  const result = await processInboundEmail(rawEmail, c.env);
+  return c.json(result.body, result.status as 200);
+}
+
+// Shared by the HTTP endpoint and the Cloudflare Email Routing email() handler.
+export async function processInboundEmail(
+  rawEmail: string,
+  env: Env
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const db = new DatabaseService(env.DB);
+  const storage = createStorage(env);
   const emailService = new EmailService();
-  
+
   try {
-    const rawEmail = await c.req.text();
-    
     if (!rawEmail) {
-      return c.json({ error: 'No email content provided' }, 400);
+      return { status: 400, body: { error: 'No email content provided' } };
     }
     
     const headers = parseHeaders(rawEmail);
@@ -36,7 +44,7 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
     const references = headers['references']?.split(' ').filter(Boolean) || [];
     
     if (!from || !to) {
-      return c.json({ error: 'Missing required headers (From, To)' }, 400);
+      return { status: 400, body: { error: 'Missing required headers (From, To)' } };
     }
     
     const toParsed = emailService.parseEmailAddress(to);
@@ -44,7 +52,7 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
     
     if (!inbox) {
       console.log(`Email received for unknown inbox: ${to}`);
-      return c.json({ error: 'Inbox not found' }, 404);
+      return { status: 404, body: { error: 'Inbox not found' } };
     }
     
     const { text, html, attachments } = parseEmailBody(rawEmail);
@@ -114,18 +122,18 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
       direction: 'inbound',
     });
     
-    await dispatchWebhooks(c.env, db, inbox.id, {
+    await dispatchWebhooks(env, db, inbox.id, {
       type: 'event',
       eventType: 'message.received',
       eventId: generateId('evt'),
       message: message!,
     });
     
-    return c.json({ success: true, messageId: message?.id });
+    return { status: 200, body: { success: true, messageId: message?.id } };
     
   } catch (error) {
     console.error('Error processing inbound email:', error);
-    return c.json({ error: 'Internal server error' }, 500);
+    return { status: 500, body: { error: 'Internal server error' } };
   }
 }
 

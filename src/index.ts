@@ -16,7 +16,7 @@ import webhooksRoute from './api/webhooks';
 import authRoute from './api/auth';
 
 // Handlers
-import emailInboundHandler from './handlers/email-inbound';
+import emailInboundHandler, { processInboundEmail } from './handlers/email-inbound';
 import webhookQueueHandler, { processQueueMessage } from './handlers/webhook-queue';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -137,6 +137,16 @@ export default {
         console.error('Queue message failed:', error);
         message.retry();
       }
+    }
+  },
+  // Cloudflare Email Routing: receive mail for this deployment's domains
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    const rawEmail = await new Response(message.raw).text();
+    const result = await processInboundEmail(rawEmail, env);
+    if (result.status === 404) {
+      message.setReject('Inbox not found');
+    } else if (result.status >= 400) {
+      console.error('Inbound email failed:', result.body);
     }
   },
 } satisfies ExportedHandler<Env>;
