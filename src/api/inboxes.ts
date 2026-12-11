@@ -75,8 +75,19 @@ app.post('/', async (c) => {
     return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   }
   
-  // Default domain (could be configurable)
-  const domain = body.domain || 'mailgent.local';
+  // Default domain (could be configurable). A non-default domain must be
+  // registered and verified first.
+  const domain = (body.domain || 'mailgent.local').toLowerCase();
+
+  if (domain !== 'mailgent.local') {
+    const registered = await db.getDomainByName(domain);
+    if (!registered || registered.status !== 'verified') {
+      return c.json(
+        { name: 'Error', message: `Domain ${domain} is not registered or not verified` },
+        400
+      );
+    }
+  }
   
   // Check if inbox already exists
   const existing = await db.getInboxByEmail(body.username, domain);

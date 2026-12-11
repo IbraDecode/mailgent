@@ -42,6 +42,30 @@ export interface Inbox {
   updatedAt: number;
 }
 
+// =============================================================================
+// Domain
+// =============================================================================
+
+export type DomainStatus = 'pending' | 'verified' | 'disabled';
+
+export interface Domain {
+  id: string;
+  name: string;
+  status: DomainStatus;
+  dkimPublicKey?: string;
+  createdAt: number;
+  verifiedAt?: number;
+  updatedAt: number;
+}
+
+export interface CreateDomainRequest {
+  name: string;
+}
+
+export interface UpdateDomainRequest {
+  status?: DomainStatus;
+}
+
 export interface CreateInboxRequest {
   username: string;
   domain?: string;

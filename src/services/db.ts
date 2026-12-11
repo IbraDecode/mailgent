@@ -176,6 +176,95 @@ export class DatabaseService {
   }
 
   // =============================================================================
+  // Domains
+  // =============================================================================
+
+  async createDomain(data: { id: string; name: string; dkimPublicKey?: string }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO domains (id, name, status, dkim_public_key, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?)
+      `)
+      .bind(data.id, data.name, data.dkimPublicKey || null, now, now)
+      .run();
+
+    return this.getDomain(data.id);
+  }
+
+  async getDomain(id: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM domains WHERE id = ?')
+      .bind(id)
+      .first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  async getDomainByName(name: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM domains WHERE name = ?')
+      .bind(name)
+      .first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  async listDomains(limit = 20, ascending = false) {
+    const order = ascending ? 'ASC' : 'DESC';
+    const results = await this.db
+      .prepare(`SELECT * FROM domains ORDER BY created_at ${order} LIMIT ?`)
+      .bind(limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r) as import('../types').Domain);
+  }
+
+  async updateDomain(
+    id: string,
+    data: { status?: import('../types').DomainStatus; dkimPublicKey?: string }
+  ) {
+    const now = Date.now();
+    const updates: string[] = ['updated_at = ?'];
+    const bindings: (string | number | null)[] = [now];
+
+    if (data.status !== undefined) {
+      updates.push('status = ?');
+      bindings.push(data.status);
+      if (data.status === 'verified') {
+        updates.push('verified_at = ?');
+        bindings.push(now);
+      }
+    }
+    if (data.dkimPublicKey !== undefined) {
+      updates.push('dkim_public_key = ?');
+      bindings.push(data.dkimPublicKey);
+    }
+
+    bindings.push(id);
+
+    await this.db
+      .prepare(`UPDATE domains SET ${updates.join(', ')} WHERE id = ?`)
+      .bind(...bindings)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  async deleteDomain(id: string) {
+    await this.db.prepare('DELETE FROM domains WHERE id = ?').bind(id).run();
+  }
+
+  async countInboxesForDomain(domain: string) {
+    const result = await this.db
+      .prepare('SELECT COUNT(*) AS count FROM inboxes WHERE domain = ?')
+      .bind(domain)
+      .first();
+
+    return Number((result as { count?: number } | null)?.count ?? 0);
+  }
+
+  // =============================================================================
   // Threads
   // =============================================================================
 

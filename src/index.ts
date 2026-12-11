@@ -8,6 +8,7 @@ import type { Env } from './types';
 
 // API Routes
 import inboxesRoute from './api/inboxes';
+import domainsRoute from './api/domains';
 import messagesRoute from './api/messages';
 import threadsRoute from './api/threads';
 import draftsRoute from './api/drafts';
@@ -57,6 +58,9 @@ v0.route('/auth', authRoute);
 
 // Inbox routes
 v0.route('/inboxes', inboxesRoute);
+
+// Domain routes
+v0.route('/domains', domainsRoute);
 
 // Inbox-specific message routes
 v0.route('/inboxes', messagesRoute);

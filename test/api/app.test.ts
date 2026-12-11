@@ -35,6 +35,16 @@ beforeEach(async () => {
 });
 
 async function createInbox(username = 'agent') {
+  // example.com must be a verified domain before an inbox can use it
+  const domain = await request(env, '/v0/domains', {
+    ...json({ name: 'example.com' }),
+    headers: { ...headers, 'Content-Type': 'application/json' },
+  });
+  await request(env, `/v0/domains/${domain.body.id}`, {
+    method: 'PATCH',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'verified' }),
+  });
   const res = await request(env, '/v0/inboxes', {
     ...json({ username, domain: 'example.com' }),
     headers: { ...headers, 'Content-Type': 'application/json' },
