@@ -1,0 +1,201 @@
+// Tests for the inbound email handler and the webhook queue consumer.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Hono } from 'hono';
+import emailInboundHandler from '../../src/handlers/email-inbound';
+import { processQueueMessage } from '../../src/handlers/webhook-queue';
+import { createTestEnv, type TestEnv } from '../helpers/env';
+
+function inboundApp() {
+  const app = new Hono<{ Bindings: TestEnv }>();
+  app.post('/inbound', emailInboundHandler);
+  return app;
+}
+
+function rawEmail(overrides: Record<string, string> = {}, body = 'Hello from the sender') {
+  const headers: Record<string, string> = {
+    From: 'Sender <sender@example.org>',
+    To: 'agent@example.com',
+    Subject: 'Inbound test',
+    'Message-ID': `<${Math.random().toString(16).slice(2)}@example.org>`,
+    'Content-Type': 'text/plain; charset="UTF-8"',
+    ...overrides,
+  };
+  const headerBlock = Object.entries(headers)
+    .filter(([, value]) => value !== '')
+    .map(([key, value]) => `${key}: ${value}`)
+    .join('\r\n');
+  return `${headerBlock}\r\n\r\n${body}`;
+}
+
+async function postInbound(env: TestEnv, raw: string) {
+  const res = await inboundApp().fetch(
+    new Request('http://localhost/inbound', { method: 'POST', body: raw }),
+    env
+  );
+  return { status: res.status, body: await res.json<any>() };
+}
+
+let env: TestEnv;
+
+beforeEach(async () => {
+  env = await createTestEnv();
+  await env.DB._client.execute({
+    sql: 'INSERT INTO inboxes (id, username, domain, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    args: ['ibx_1', 'agent', 'example.com', 'active', Date.now(), Date.now()],
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('Inbound email handler', () => {
+  it('rejects a request with no content', async () => {
+    const res = await postInbound(env, '');
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects an email missing From/To', async () => {
+    const res = await postInbound(env, rawEmail({ To: '', From: '' }));
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 404 for an unknown inbox', async () => {
+    const res = await postInbound(env, rawEmail({ To: 'nobody@example.com' }));
+    expect(res.status).toBe(404);
+  });
+
+  it('stores a received message and saves the raw body', async () => {
+    const res = await postInbound(env, rawEmail());
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const row = await env.DB._client.execute('SELECT subject, direction, labels FROM messages');
+    expect(row.rows).toHaveLength(1);
+    expect(row.rows[0].subject).toBe('Inbound test');
+    expect(row.rows[0].direction).toBe('inbound');
+    expect(env.STORAGE.objects.size).toBe(1);
+  });
+
+  it('threads a reply into the parent conversation', async () => {
+    const parentId = '<parent@example.org>';
+    const first = await postInbound(env, rawEmail({ 'Message-ID': parentId }));
+    expect(first.status).toBe(200);
+
+    const reply = await postInbound(
+      env,
+      rawEmail(
+        { 'Message-ID': '<reply@example.org>', 'In-Reply-To': parentId, Subject: 'Re: Inbound test' },
+        'My answer\n\n> quoted line\n> Hello from the sender'
+      )
+    );
+    expect(reply.status).toBe(200);
+
+    const threads = await env.DB._client.execute('SELECT id FROM threads');
+    expect(threads.rows).toHaveLength(1);
+
+    const replyRow = await env.DB._client.execute({
+      sql: 'SELECT extracted_text FROM messages WHERE message_id = ?',
+      args: ['<reply@example.org>'],
+    });
+    // The new reply content comes first; the parent is kept as quoted context
+    const extracted = String(replyRow.rows[0].extracted_text);
+    expect(extracted.startsWith('My answer')).toBe(true);
+    expect(extracted).toContain('> Hello from the sender');
+  });
+
+  it('dispatches a webhook for a received message', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'connected', 0, ?, ?)`,
+      args: ['whk_1', 'https://hook.example.org', JSON.stringify(['message.received']), 'secret', Date.now(), Date.now()],
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+
+    const res = await postInbound(env, rawEmail());
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://hook.example.org');
+    expect((init?.headers as Record<string, string>)['Mgent-Signature']).toMatch(/^t=\d+,v1=[0-9a-f]+$/);
+  });
+
+  it('records a failure when the webhook is unreachable', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'connected', 0, ?, ?)`,
+      args: ['whk_2', 'https://down.example.org', JSON.stringify(['message.received']), 'secret', Date.now(), Date.now()],
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('boom', { status: 500 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const res = await postInbound(env, rawEmail());
+    expect(res.status).toBe(200);
+
+    const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_2']);
+    expect(Number(row.rows[0].consecutive_failures)).toBe(1);
+  });
+});
+
+describe('Webhook queue consumer', () => {
+  async function seedWebhook(status = 'connected') {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      args: ['whk_q', 'https://hook.example.org', JSON.stringify(['message.received']), 'secret', status, Date.now(), Date.now()],
+    });
+  }
+
+  const message = (webhookId = 'whk_q') =>
+    new TextEncoder().encode(
+      JSON.stringify({ webhookId, payload: { type: 'event', eventType: 'message.received' } })
+    ).buffer;
+
+  it('delivers the webhook and resets failures', async () => {
+    await seedWebhook();
+    await env.DB._client.execute('UPDATE webhooks SET consecutive_failures = 3');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+
+    await processQueueMessage(message(), env);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_q']);
+    expect(Number(row.rows[0].consecutive_failures)).toBe(0);
+  });
+
+  it('increments failures when delivery fails', async () => {
+    await seedWebhook();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 502 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await processQueueMessage(message(), env);
+
+    const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_q']);
+    expect(Number(row.rows[0].consecutive_failures)).toBe(1);
+  });
+
+  it('disconnects a webhook after repeated failures', async () => {
+    await seedWebhook();
+    await env.DB._client.execute('UPDATE webhooks SET consecutive_failures = 4');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 502 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await processQueueMessage(message(), env);
+
+    const row = await env.DB._client.execute('SELECT status FROM webhooks WHERE id = ?', ['whk_q']);
+    expect(row.rows[0].status).toBe('disconnected');
+  });
+
+  it('skips unknown and disconnected webhooks', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await processQueueMessage(message('whk_missing'), env);
+
+    await seedWebhook('disconnected');
+    await processQueueMessage(message(), env);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
