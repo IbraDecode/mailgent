@@ -162,6 +162,32 @@ describe('Messages API', () => {
     });
     expect(noBody.status).toBe(400);
   });
+
+  it('rejects a reply whose attachments are not an array', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Hi', text: 'hello' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+
+    const bad = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/reply`, {
+      ...json({ text: 'thanks', attachments: 'not-an-array' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({
+      name: 'ValidationError',
+      errors: [{ field: 'attachments', message: 'attachments must be an array' }],
+    });
+
+    // A real array (even empty) is still accepted
+    const ok = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/reply`, {
+      ...json({ text: 'thanks', attachments: [] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(ok.status).toBe(201);
+  });
 });
 
 describe('Threads and drafts', () => {

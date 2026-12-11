@@ -203,6 +203,13 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   const { inboxId, messageId } = c.req.param();
   const body = await c.req.json<ReplyRequest>();
   
+  if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
+    return c.json({
+      name: 'ValidationError',
+      errors: [{ field: 'attachments', message: 'attachments must be an array' }],
+    }, 400);
+  }
+
   const inbox = await db.getInbox(inboxId);
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
