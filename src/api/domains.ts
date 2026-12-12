@@ -8,6 +8,7 @@ import type { Env, CreateDomainRequest, UpdateDomainRequest, DomainStatus } from
 import { DatabaseService } from '../services/db';
 import { hashApiKey } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
+import { domainDnsRecords, checkDomainDns } from '../services/dns';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -152,6 +153,62 @@ app.delete('/:id', async (c) => {
 
   await db.deleteDomain(id);
   return c.json({ success: true });
+});
+
+// =============================================================================
+// Domain DNS records
+// GET /v0/domains/:id/dns
+// =============================================================================
+
+app.get('/:id/dns', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  let domain = await db.getDomain(c.req.param('id'));
+
+  if (!domain) {
+    return c.json({ name: 'Error', message: 'Domain not found' }, 404);
+  }
+
+  // Domains created before verification existed get a token on first use
+  if (!domain.verificationToken) {
+    domain = (await db.ensureDomainVerificationToken(domain.id))!;
+  }
+
+  return c.json({
+    domain: domain.name,
+    status: domain.status,
+    records: domainDnsRecords(domain),
+    notes: [
+      'MX records (route1/2/3.mx.cloudflare.net) and SPF are created automatically when Cloudflare Email Routing is enabled.',
+      'Catch-all Email Routing rules should point at the mailgent worker.',
+    ],
+  });
+});
+
+// =============================================================================
+// Verify Domain via DNS
+// POST /v0/domains/:id/verify
+// =============================================================================
+
+app.post('/:id/verify', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const id = c.req.param('id');
+
+  let domain = await db.getDomain(id);
+  if (!domain) {
+    return c.json({ name: 'Error', message: 'Domain not found' }, 404);
+  }
+
+  if (!domain.verificationToken) {
+    domain = (await db.ensureDomainVerificationToken(id))!;
+  }
+
+  const check = await checkDomainDns(domain);
+  if (!check.verified) {
+    return c.json({ name: 'Error', message: check.reason, verified: false }, 400);
+  }
+
+  const updated = await db.updateDomain(id, { status: 'verified' });
+  return c.json({ verified: true, reason: check.reason, domain: updated });
 });
 
 export default app;

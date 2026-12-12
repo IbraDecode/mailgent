@@ -14,6 +14,13 @@ function toCamelCase<T>(obj: Record<string, unknown>): T {
   return result as T;
 }
 
+// Random token for DNS-based domain ownership verification
+function generateVerificationToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class DatabaseService {
   constructor(private db: D1Database) {}
 
@@ -183,10 +190,10 @@ export class DatabaseService {
     const now = Date.now();
     await this.db
       .prepare(`
-        INSERT INTO domains (id, name, status, dkim_public_key, created_at, updated_at)
-        VALUES (?, ?, 'pending', ?, ?, ?)
+        INSERT INTO domains (id, name, status, dkim_public_key, verification_token, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?, ?)
       `)
-      .bind(data.id, data.name, data.dkimPublicKey || null, now, now)
+      .bind(data.id, data.name, data.dkimPublicKey || null, generateVerificationToken(), now, now)
       .run();
 
     return this.getDomain(data.id);
@@ -253,6 +260,22 @@ export class DatabaseService {
 
   async deleteDomain(id: string) {
     await this.db.prepare('DELETE FROM domains WHERE id = ?').bind(id).run();
+  }
+
+  async setDomainVerificationToken(id: string, token: string) {
+    await this.db
+      .prepare('UPDATE domains SET verification_token = ?, updated_at = ? WHERE id = ?')
+      .bind(token, Date.now(), id)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  // Returns the domain, generating its verification token on first use
+  async ensureDomainVerificationToken(id: string) {
+    const domain = await this.getDomain(id);
+    if (!domain || domain.verificationToken) return domain;
+    return this.setDomainVerificationToken(id, generateVerificationToken());
   }
 
   async countInboxesForDomain(domain: string) {

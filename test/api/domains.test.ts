@@ -1,5 +1,5 @@
 // Integration tests for the Domains API and the inbox/domain relationship.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import app from '../../src/index';
 import { createTestEnv, seedApiKey, authHeader, type TestEnv } from '../helpers/env';
 
@@ -86,6 +86,60 @@ describe('Domains API', () => {
 
     const del = await request(`/v0/domains/${created.body.id}`, { method: 'DELETE', headers });
     expect(del.status).toBe(409);
+  });
+});
+
+describe('Domain verification', () => {
+  it('exposes the required DNS records', async () => {
+    const created = await post('/v0/domains', { name: 'dns.example.com' });
+    const res = await request(`/v0/domains/${created.body.id}/dns`, { headers });
+
+    expect(res.status).toBe(200);
+    const txt = res.body.records.find((r: any) => r.name.startsWith('_mailgent.'));
+    expect(txt.content).toMatch(/^mailgent-verify=[0-9a-f]{32}$/);
+    expect(res.body.records.some((r: any) => r.content.includes('_spf.mx.cloudflare.net'))).toBe(true);
+    expect(res.body.records.some((r: any) => r.name.startsWith('_dmarc.'))).toBe(true);
+  });
+
+  it('verifies the domain when the TXT record is published', async () => {
+    const created = await post('/v0/domains', { name: 'owned.com' });
+    const dns = await request(`/v0/domains/${created.body.id}/dns`, { headers });
+    const token = dns.body.records[0].content;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+      const url = String(input);
+      const answer = url.includes('type=TXT') ? [{ data: `"${token}"` }] : [];
+      return new Response(JSON.stringify({ Answer: answer }), { status: 200 });
+    });
+
+    const res = await request(`/v0/domains/${created.body.id}/verify`, { method: 'POST', headers });
+    expect(res.status).toBe(200);
+    expect(res.body.verified).toBe(true);
+    expect(res.body.domain.status).toBe('verified');
+  });
+
+  it('verifies when Cloudflare Email Routing MX is present', async () => {
+    const created = await post('/v0/domains', { name: 'mx.com' });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+      const url = String(input);
+      const answer = url.includes('type=MX') ? [{ data: '10 route1.mx.cloudflare.net.' }] : [];
+      return new Response(JSON.stringify({ Answer: answer }), { status: 200 });
+    });
+
+    const res = await request(`/v0/domains/${created.body.id}/verify`, { method: 'POST', headers });
+    expect(res.status).toBe(200);
+  });
+
+  it('rejects verification when no record matches', async () => {
+    const created = await post('/v0/domains', { name: 'unowned.com' });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ Status: 3 }), { status: 200 })
+    );
+
+    const res = await request(`/v0/domains/${created.body.id}/verify`, { method: 'POST', headers });
+    expect(res.status).toBe(400);
+    expect(res.body.verified).toBe(false);
   });
 });
 

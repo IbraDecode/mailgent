@@ -12,8 +12,9 @@ dikerjakan sendiri-sendiri.
   mengirim lewat Cloudflare; tanpa binding pesan hanya disimpan
   (`delivered: false`). Aktifkan binding di `wrangler.toml` bila domain sudah
   punya Email Routing.
-- **DKIM/SPF/DMARC**: generate pasangan kunci per domain, tampilkan record DNS
-  yang dibutuhkan, verifikasi otomatis status domain.
+- [x] **DNS & verifikasi domain**: endpoint record DNS (SPF/DMARC/verifikasi) dan
+  verifikasi otomatis via DoH (TXT token atau MX Cloudflare).
+- **DKIM milik sendiri**: saat ini outbound memakai DKIM Cloudflare Email Routing.
 
 ## Multi-tenancy & keamanan
 

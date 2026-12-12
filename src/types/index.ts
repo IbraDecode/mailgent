@@ -57,6 +57,7 @@ export interface Domain {
   name: string;
   status: DomainStatus;
   dkimPublicKey?: string;
+  verificationToken?: string;
   createdAt: number;
   verifiedAt?: number;
   updatedAt: number;
