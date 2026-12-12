@@ -104,6 +104,210 @@ app.get('/:inboxId/messages/export', async (c) => {
 });
 
 // =============================================================================
+// Import Mailbox
+// POST /v0/inboxes/:id/messages/import
+// Accepts the JSONL produced by the export endpoint, one message per line.
+// =============================================================================
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function stringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  }
+  if (typeof value === 'string' && value.length > 0) return [value];
+  return [];
+}
+
+function attachmentList(value: unknown): Attachment[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Attachment => {
+    if (!item || typeof item !== 'object') return false;
+    const candidate = item as Partial<Attachment>;
+    return typeof candidate.id === 'string' && typeof candidate.filename === 'string';
+  });
+}
+
+// Rebuild a minimal RFC 822 message when the exported body is no longer in the
+// bucket, so the raw endpoint keeps working after an import.
+function buildRawMessage(message: {
+  from: string;
+  to: string[];
+  subject: string;
+  messageId: string;
+  createdAt?: number;
+  text?: string;
+}): string {
+  const headers = [
+    `From: ${message.from}`,
+    `To: ${message.to.join(', ')}`,
+    `Subject: ${message.subject}`,
+    `Message-ID: ${message.messageId}`,
+    `Date: ${new Date(message.createdAt ?? Date.now()).toUTCString()}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+  ];
+  return `${headers.join('\r\n')}\r\n\r\n${message.text ?? ''}\r\n`;
+}
+
+app.post('/:inboxId/messages/import', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = createStorage(c.env);
+  const inboxId = c.req.param('inboxId');
+
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
+  const lines = (await c.req.text())
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) {
+    return c.json({
+      name: 'ValidationError',
+      errors: [{ field: 'body', message: 'No messages to import' }],
+    }, 400);
+  }
+
+  const result = {
+    imported: 0,
+    skipped: 0,
+    failed: 0,
+    errors: [] as { line: number; message: string }[],
+  };
+  // Source thread/message ids -> ids created in the target inbox
+  const threadIds = new Map<string, string>();
+  const messageIds = new Map<string, string>();
+
+  for (const [index, line] of lines.entries()) {
+    let entry: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not an object');
+      }
+      entry = parsed as Record<string, unknown>;
+    } catch {
+      result.failed++;
+      result.errors.push({ line: index + 1, message: 'Invalid JSON object' });
+      continue;
+    }
+
+    const from = optionalString(entry.from);
+    const to = stringArray(entry.to);
+    if (!from || to.length === 0) {
+      result.failed++;
+      result.errors.push({ line: index + 1, message: 'from and to are required' });
+      continue;
+    }
+
+    const originalMessageId = optionalString(entry.messageId) ?? `<${generateId('msg')}@imported>`;
+    // Deterministic id used when the original already belongs to another inbox,
+    // so importing the same file twice into the same inbox stays idempotent.
+    const rewrittenMessageId = `<${originalMessageId.replace(/^<|>$/g, '')}.${inboxId}@imported>`;
+    const existing = await db.getMessageByMessageId(originalMessageId);
+    const alreadyImported = await db.getMessageByMessageId(rewrittenMessageId);
+    if (existing?.inboxId === inboxId || alreadyImported) {
+      result.skipped++;
+      continue;
+    }
+
+    try {
+      const subject = optionalString(entry.subject) ?? '(no subject)';
+      const createdAt = typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt)
+        ? entry.createdAt
+        : undefined;
+      const cc = stringArray(entry.cc);
+      const bcc = stringArray(entry.bcc);
+
+      const threadKey = optionalString(entry.threadId)
+        ?? `message:${optionalString(entry.id) ?? originalMessageId}`;
+      let threadId = threadIds.get(threadKey);
+      if (!threadId) {
+        const thread = await db.createThread({ id: generateId('thr'), inboxId, subject });
+        threadId = thread!.id;
+        threadIds.set(threadKey, threadId);
+      }
+
+      // Keep the original id when it is free; a message stored in another
+      // inbox would violate the global message_id uniqueness, so rewrite it.
+      const messageId = existing ? rewrittenMessageId : originalMessageId;
+
+      const originalInReplyTo = optionalString(entry.inReplyTo);
+      const inReplyTo = originalInReplyTo
+        ? messageIds.get(originalInReplyTo)
+          ?? (await db.getMessageByMessageId(originalInReplyTo) ? originalInReplyTo : undefined)
+        : undefined;
+
+      const newId = generateId('msg');
+      const sourceBodyKey = optionalString(entry.bodyR2Key);
+      let rawEmail = sourceBodyKey ? await storage.getMessageBody(sourceBodyKey) : null;
+      if (!rawEmail) {
+        rawEmail = buildRawMessage({
+          from,
+          to,
+          subject,
+          messageId,
+          createdAt,
+          text: optionalString(entry.extractedText) ?? optionalString(entry.extractedHtml),
+        });
+      }
+      const bodyR2Key = await storage.putMessageBody(newId, rawEmail);
+
+      // Copy attachment objects that still exist in the bucket: metadata
+      // without a body would only produce broken downloads.
+      const sourceId = optionalString(entry.id);
+      const attachments: Attachment[] = [];
+      for (const attachment of attachmentList(entry.attachments)) {
+        if (!sourceId) continue;
+        const source = await storage.getAttachment(
+          `attachments/${sourceId}/${attachment.id}/${attachment.filename}`
+        );
+        if (!source) continue;
+        const contentType = attachment.contentType || source.contentType;
+        await storage.putAttachment(newId, attachment.id, attachment.filename, source.body, contentType);
+        attachments.push({ ...attachment, contentType, size: source.body.byteLength });
+      }
+
+      await db.createMessage({
+        id: newId,
+        threadId,
+        inboxId,
+        messageId,
+        inReplyTo,
+        from,
+        to,
+        cc: cc.length > 0 ? cc : undefined,
+        bcc: bcc.length > 0 ? bcc : undefined,
+        subject,
+        bodyR2Key,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        extractedText: optionalString(entry.extractedText),
+        extractedHtml: optionalString(entry.extractedHtml),
+        references: stringArray(entry.references).map(ref => messageIds.get(ref) ?? ref),
+        labels: stringArray(entry.labels),
+        direction: entry.direction === 'outbound' ? 'outbound' : 'inbound',
+        createdAt,
+      });
+
+      messageIds.set(originalMessageId, messageId);
+      result.imported++;
+    } catch (error) {
+      result.failed++;
+      result.errors.push({
+        line: index + 1,
+        message: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
+
+  return c.json(result);
+});
+
+// =============================================================================
 // Get Message
 // GET /v0/inboxes/:id/messages/:messageId
 // =============================================================================

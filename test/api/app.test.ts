@@ -333,6 +333,114 @@ describe('Messages API', () => {
     expect(lines.map(l => l.subject)).toEqual(['first', 'second']);
   });
 
+  it('imports an exported mailbox, re-linking threads and attachments', async () => {
+    const source = await createInbox('source');
+    const first = await request(env, `/v0/inboxes/${source.id}/messages/send`, {
+      ...json({
+        to: ['user@example.org'],
+        subject: 'First',
+        text: 'hello import',
+        attachments: [
+          {
+            filename: 'notes.txt',
+            contentType: 'text/plain',
+            content: Buffer.from('file body').toString('base64'),
+          },
+        ],
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(first.status).toBe(201);
+    const reply = await request(env, `/v0/inboxes/${source.id}/messages/${first.body.message_id}/reply`, {
+      ...json({ text: 'a reply' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(reply.status).toBe(201);
+
+    const exported = await app.fetch(
+      new Request(`http://localhost/v0/inboxes/${source.id}/messages/export`, { headers }),
+      env as never
+    );
+    const jsonl = await exported.text();
+    const exportedLines = jsonl.trim().split('\n').map(l => JSON.parse(l));
+    expect(exportedLines).toHaveLength(2);
+    const exportedParent = exportedLines.find((l: any) => !l.inReplyTo);
+
+    const target = await createInbox('target');
+    const importMailbox = () =>
+      request(env, `/v0/inboxes/${target.id}/messages/import`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/x-ndjson' },
+        body: jsonl,
+      });
+
+    const imported = await importMailbox();
+    expect(imported.status).toBe(200);
+    expect(imported.body).toMatchObject({ imported: 2, skipped: 0, failed: 0 });
+
+    const list = await request(env, `/v0/inboxes/${target.id}/messages`, { headers });
+    expect(list.body.count).toBe(2);
+    const importedParent = list.body.data.find((m: any) => !m.inReplyTo);
+    const importedReply = list.body.data.find((m: any) => m.inReplyTo);
+
+    // The ids were re-generated (they already exist in the source inbox) but
+    // the reply still points at the imported copy of its parent.
+    expect(importedParent.messageId).not.toBe(exportedParent.messageId);
+    expect(importedReply.inReplyTo).toBe(importedParent.messageId);
+    expect(importedParent.threadId).toBe(importedReply.threadId);
+    expect(importedParent.createdAt).toBe(exportedParent.createdAt);
+
+    const raw = await request(env, `/v0/inboxes/${target.id}/messages/${importedParent.id}/raw`, { headers });
+    expect(raw.body.raw).toContain('hello import');
+
+    const parentDetail = await request(env, `/v0/inboxes/${target.id}/messages/${importedParent.id}`, { headers });
+    const attachment = parentDetail.body.attachments[0];
+    const file = await request(
+      env,
+      `/v0/inboxes/${target.id}/messages/${importedParent.id}/attachments/${attachment.id}`,
+      { headers }
+    );
+    expect(file.body).toBe('file body');
+
+    // Importing the same mailbox again is idempotent
+    const again = await importMailbox();
+    expect(again.body).toMatchObject({ imported: 0, skipped: 2, failed: 0 });
+  });
+
+  it('reports invalid lines when importing a mailbox', async () => {
+    const inbox = await createInbox();
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/import`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/x-ndjson' },
+      body: [
+        'not json',
+        JSON.stringify({ from: 'only-from@example.com', subject: 'no recipients' }),
+        JSON.stringify({ from: 'a@example.com', to: ['b@example.com'], subject: 'ok', messageId: '<ok@test>' }),
+      ].join('\n'),
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ imported: 1, skipped: 0, failed: 2 });
+    expect(res.body.errors).toEqual([
+      { line: 1, message: 'Invalid JSON object' },
+      { line: 2, message: 'from and to are required' },
+    ]);
+
+    const empty = await request(env, `/v0/inboxes/${inbox.id}/messages/import`, {
+      method: 'POST',
+      headers,
+      body: '',
+    });
+    expect(empty.status).toBe(400);
+
+    const missing = await request(env, '/v0/inboxes/ibx_missing/messages/import', {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    expect(missing.status).toBe(404);
+  });
+
   it('validates the recipient and the body', async () => {
     const inbox = await createInbox();
     const badTo = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {

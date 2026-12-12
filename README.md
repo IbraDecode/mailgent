@@ -152,12 +152,20 @@ A non-default inbox domain must be registered and verified first.
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId` | Download an attachment |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId/url` | Pre-signed attachment URL (`expires_in`, default 3600s) |
+| `GET` | `/v0/inboxes/:id/messages/export` | Export the mailbox as JSONL |
+| `POST` | `/v0/inboxes/:id/messages/import` | Import a mailbox from JSONL |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
 
 `GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or
 comma-separated): `labels` (all must match), `from`, `to`, `subject`,
 `before`/`after` (ISO date or epoch ms), `thread_id`, and `q` to combine a
 full-text query with the filters.
+
+The export endpoint returns one message per line, oldest first. Import accepts
+that JSONL, keeps thread grouping and re-links replies, copies bodies and
+attachments that still exist in the bucket (rebuilding the raw body from the
+extracted text otherwise), and skips messages already imported, so importing
+the same file twice is idempotent.
 
 ### Saved Searches
 

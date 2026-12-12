@@ -38,7 +38,7 @@ dikerjakan sendiri-sendiri.
 - Scheduled send: worker cron memproses `scheduled_for`.
 - Webhook: retry dengan backoff, event delivery log, signing yang konsisten
   (`src/lib/signature.ts` vs salinan lokal di `email-inbound.ts`).
-- Export/import mailbox.
+- [x] Export/import mailbox (JSONL lewat `/messages/export` dan `/messages/import`).
 
 ## Kualitas
 

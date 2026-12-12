@@ -401,8 +401,11 @@ export class DatabaseService {
     direction: 'inbound' | 'outbound';
     scheduledFor?: number;
     draftId?: string;
+    // Original timestamp when importing an old message; defaults to now
+    createdAt?: number;
   }) {
     const now = Date.now();
+    const createdAt = data.createdAt ?? now;
     
     await this.db
       .prepare(`
@@ -436,7 +439,7 @@ export class DatabaseService {
         data.direction,
         data.scheduledFor || null,
         data.draftId || null,
-        now,
+        createdAt,
         now
       )
       .run();
