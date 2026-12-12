@@ -31,3 +31,6 @@ jobs:
 
       - name: Test
         run: npm run test:coverage -- --run
+
+      - name: E2E (wrangler dev)
+        run: npm run test:e2e

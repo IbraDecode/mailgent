@@ -46,4 +46,5 @@ dikerjakan sendiri-sendiri.
   (sekarang 98% dan 100% baris).
 - Coverage ambang minimum di CI (mis. 70%).
 - `npm audit` di CI; perbarui dependensi yang rentan.
-- E2E dengan `wrangler dev` di CI (miniflare) selain unit test.
+- [x] E2E dengan `wrangler dev` di CI (miniflare) selain unit test
+  (`npm run test:e2e`, D1 lokal di direktori sementara).

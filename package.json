@@ -10,6 +10,7 @@
     "test": "vitest",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",
+    "test:e2e": "vitest --config vitest.e2e.config.ts --run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
     "db:migrate": "wrangler d1 migrations apply mailgent-db --local",
