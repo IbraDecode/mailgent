@@ -7,6 +7,7 @@ import { Context } from 'hono';
 import type { Env, WebhookPayload } from '../types';
 import { DatabaseService } from '../services/db';
 import { signPayload } from '../lib/signature';
+import { generateId } from '../lib/idempotency';
 
 // Max failures before disconnecting webhook
 const MAX_FAILURES = 5;
@@ -100,10 +101,17 @@ export default async function webhookQueueHandler(c: Context<{ Bindings: Env }>)
 // This would be used in a separate worker consuming from the queue
 // =============================================================================
 
+export interface QueueOutcome {
+  delivered: boolean;
+  // Nothing to retry (webhook missing or disconnected)
+  skipped?: boolean;
+  error?: string;
+}
+
 export async function processQueueMessage(
   message: ArrayBuffer,
   env: Env
-): Promise<void> {
+): Promise<QueueOutcome> {
   const db = new DatabaseService(env.DB);
   const decoder = new TextDecoder();
   const data = JSON.parse(decoder.decode(message));
@@ -112,12 +120,13 @@ export async function processQueueMessage(
     webhookId: string;
     payload: WebhookPayload;
   };
+  const eventType = payload?.eventType;
   
   const webhook = await db.getWebhook(webhookId);
   
   if (!webhook || webhook.status === 'disconnected') {
     console.log(`Skipping webhook ${webhookId} (not found or disconnected)`);
-    return;
+    return { delivered: false, skipped: true, error: 'webhook not found or disconnected' };
   }
   
   try {
@@ -137,10 +146,17 @@ export async function processQueueMessage(
     
     if (response.ok) {
       await db.resetWebhookFailures(webhookId);
+      await db.logWebhookDelivery({
+        id: generateId('dlv'),
+        webhookId,
+        eventType,
+        success: true,
+        responseStatus: response.status,
+      });
       console.log(`Webhook ${webhookId} delivered successfully`);
-    } else {
-      throw new Error(`HTTP ${response.status}`);
+      return { delivered: true };
     }
+    throw new Error(`HTTP ${response.status}`);
   } catch (error) {
     console.error(`Webhook ${webhookId} failed:`, error);
     await db.incrementWebhookFailures(webhookId);
@@ -150,5 +166,15 @@ export async function processQueueMessage(
       await db.updateWebhookStatus(webhookId, 'disconnected');
       console.log(`Webhook ${webhookId} disconnected after ${MAX_FAILURES} failures`);
     }
+
+    const errorMessage = error instanceof Error ? error.message : 'unknown error';
+    await db.logWebhookDelivery({
+      id: generateId('dlv'),
+      webhookId,
+      eventType,
+      success: false,
+      error: errorMessage,
+    });
+    return { delivered: false, error: errorMessage };
   }
 }

@@ -245,11 +245,77 @@ describe('Webhook queue consumer', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
-    await processQueueMessage(message('whk_missing'), env);
+    const unknown = await processQueueMessage(message('whk_missing'), env);
+    expect(unknown.skipped).toBe(true);
 
     await seedWebhook('disconnected');
-    await processQueueMessage(message(), env);
+    const disconnected = await processQueueMessage(message(), env);
+    expect(disconnected.skipped).toBe(true);
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs every delivery attempt', async () => {
+    await seedWebhook();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+    await processQueueMessage(message(), env);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 503 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await processQueueMessage(message(), env);
+
+    const rows = await env.DB._client.execute(
+      'SELECT success, response_status, error FROM webhook_deliveries ORDER BY created_at'
+    );
+    expect(rows.rows).toHaveLength(2);
+    expect(Number(rows.rows[0].success)).toBe(1);
+    expect(Number(rows.rows[0].response_status)).toBe(200);
+    expect(Number(rows.rows[1].success)).toBe(0);
+    expect(String(rows.rows[1].error)).toContain('503');
+  });
+});
+
+describe('Queue consumer with ack/retry', () => {
+  function fakeBatch(attempts = 0) {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const message = {
+      body: new TextEncoder().encode(
+        JSON.stringify({ webhookId: 'whk_q', payload: { type: 'event', eventType: 'message.received' } })
+      ).buffer,
+      attempts,
+      ack,
+      retry,
+    };
+    return { batch: { messages: [message], queue: 'mailgent-webhooks', retryAll: vi.fn(), ackAll: vi.fn() }, ack, retry };
+  }
+
+  beforeEach(async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'connected', 0, ?, ?)`,
+      args: ['whk_q', 'https://hook.example.org', JSON.stringify(['message.received']), 'secret', Date.now(), Date.now()],
+    });
+  });
+
+  it('acks a delivered message', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+    const { batch, ack, retry } = fakeBatch();
+
+    await (worker as { queue: (b: unknown, e: TestEnv) => Promise<void> }).queue(batch, env);
+
+    expect(ack).toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('retries with exponential backoff on failure', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 500 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { batch, ack, retry } = fakeBatch(2);
+
+    await (worker as { queue: (b: unknown, e: TestEnv) => Promise<void> }).queue(batch, env);
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledWith({ delaySeconds: 120 });
   });
 });

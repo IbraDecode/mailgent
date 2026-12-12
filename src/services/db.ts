@@ -754,6 +754,44 @@ export class DatabaseService {
     return results.results.map(r => this.mapDraft(r));
   }
 
+  // =============================================================================
+  // Webhook deliveries (audit log)
+  // =============================================================================
+
+  async logWebhookDelivery(data: {
+    id: string;
+    webhookId: string;
+    eventType?: string;
+    success: boolean;
+    responseStatus?: number;
+    error?: string;
+  }) {
+    await this.db
+      .prepare(`
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, success, response_status, error, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .bind(
+        data.id,
+        data.webhookId,
+        data.eventType ?? null,
+        data.success ? 1 : 0,
+        data.responseStatus ?? null,
+        data.error ?? null,
+        Date.now()
+      )
+      .run();
+  }
+
+  async listWebhookDeliveries(webhookId: string, limit = 50) {
+    const results = await this.db
+      .prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(webhookId, limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r));
+  }
+
   private mapDraft(row: Record<string, unknown>): import('../types').Draft {
     const draft = toCamelCase(row) as Record<string, unknown>;
     // "to_" has no letter after the underscore, so toCamelCase keeps it as-is

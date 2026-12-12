@@ -136,11 +136,16 @@ export default {
   async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
     for (const message of batch.messages) {
       try {
-        await processQueueMessage(message.body as ArrayBuffer, env);
-        message.ack();
+        const outcome = await processQueueMessage(message.body as ArrayBuffer, env);
+        if (outcome.delivered || outcome.skipped) {
+          message.ack();
+        } else {
+          // Exponential backoff, capped at one hour
+          message.retry({ delaySeconds: Math.min(30 * 2 ** message.attempts, 3600) });
+        }
       } catch (error) {
         console.error('Queue message failed:', error);
-        message.retry();
+        message.retry({ delaySeconds: Math.min(30 * 2 ** message.attempts, 3600) });
       }
     }
   },
