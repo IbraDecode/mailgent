@@ -688,6 +688,39 @@ export class DatabaseService {
     await this.db.prepare('DELETE FROM drafts WHERE id = ?').bind(id).run();
   }
 
+  // =============================================================================
+  // Scheduled messages
+  // =============================================================================
+
+  async getScheduledMessages() {
+    const now = Date.now();
+    const results = await this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE scheduled_for IS NOT NULL AND scheduled_for <= ? AND direction = 'outbound'`
+      )
+      .bind(now)
+      .all();
+
+    return results.results.map(r => this.mapMessage(r));
+  }
+
+  // Clears the schedule and marks the message as sent
+  async markMessageSent(id: string) {
+    const row = await this.db
+      .prepare('SELECT labels FROM messages WHERE id = ?')
+      .bind(id)
+      .first();
+
+    const labels: string[] = row ? JSON.parse(String((row as { labels: string }).labels)) : [];
+    const updated = Array.from(new Set(labels.filter(l => l !== 'scheduled').concat('sent')));
+
+    await this.db
+      .prepare('UPDATE messages SET scheduled_for = NULL, labels = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(updated), Date.now(), id)
+      .run();
+  }
+
   async getScheduledDrafts() {
     const now = Date.now();
     const results = await this.db
@@ -700,10 +733,12 @@ export class DatabaseService {
 
   private mapDraft(row: Record<string, unknown>): import('../types').Draft {
     const draft = toCamelCase(row) as Record<string, unknown>;
+    // "to_" has no letter after the underscore, so toCamelCase keeps it as-is
+    const to = draft.to ?? draft.to_;
     return {
       id: draft.id as string,
       inboxId: draft.inboxId as string,
-      to: draft.to ? JSON.parse(draft.to as string) : undefined,
+      to: to ? JSON.parse(to as string) : undefined,
       cc: draft.cc ? JSON.parse(draft.cc as string) : undefined,
       bcc: draft.bcc ? JSON.parse(draft.bcc as string) : undefined,
       subject: draft.subject as string | undefined,

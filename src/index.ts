@@ -17,6 +17,7 @@ import authRoute from './api/auth';
 
 // Handlers
 import emailInboundHandler, { processInboundEmail } from './handlers/email-inbound';
+import { processScheduled } from './handlers/scheduled';
 import webhookQueueHandler, { processQueueMessage } from './handlers/webhook-queue';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -148,6 +149,11 @@ export default {
     } else if (result.status >= 400) {
       console.error('Inbound email failed:', result.body);
     }
+  },
+  // Cron trigger: deliver scheduled messages and drafts
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    const result = await processScheduled(env);
+    console.log('Scheduled run:', result);
   },
 } satisfies ExportedHandler<Env>;
 export { emailInboundHandler, webhookQueueHandler };

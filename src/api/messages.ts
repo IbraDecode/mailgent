@@ -10,7 +10,7 @@ import { sendOutboundEmail } from '../services/outbound';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { hashApiKey } from '../middleware/auth';
-import { generateId, parsePagination, parseArray, validateRequired, validateEmails } from '../lib/idempotency';
+import { generateId, parsePagination, parseArray, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
 import { SystemLabels } from '../types';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -173,7 +173,22 @@ app.post('/:inboxId/messages/send', async (c) => {
   
   const bodyR2Key = await storage.putMessageBody(messageId, rawEmail);
   
-  const labels = body.labels || [SystemLabels.SENT];
+  // Optional scheduled send: the cron trigger delivers it later
+  let scheduledFor: number | undefined;
+  if (body.scheduledFor !== undefined) {
+    scheduledFor =
+      typeof body.scheduledFor === 'number' ? body.scheduledFor : parseDate(body.scheduledFor);
+    if (!scheduledFor) {
+      return c.json(
+        { name: 'ValidationError', errors: [{ field: 'scheduledFor', message: 'Invalid date' }] },
+        400
+      );
+    }
+  }
+
+  const labels = scheduledFor
+    ? [SystemLabels.SCHEDULED]
+    : body.labels || [SystemLabels.SENT];
   const message = await db.createMessage({
     id: generateId('msg'),
     threadId,
@@ -187,7 +202,12 @@ app.post('/:inboxId/messages/send', async (c) => {
     extractedHtml: body.html,
     labels,
     direction: 'outbound',
+    scheduledFor,
   });
+
+  if (scheduledFor) {
+    return c.json({ message_id: message?.id, thread_id: threadId, scheduled: true }, 201);
+  }
   
   // Deliver when the deployment has a send_email binding configured
   const delivery = await sendOutboundEmail(c.env, {

@@ -159,6 +159,8 @@ export interface SendMessageRequest {
   attachments?: SendAttachment[];
   headers?: Record<string, string>;
   labels?: string[];
+  // ISO 8601 string or epoch milliseconds; the message is sent by the cron
+  scheduledFor?: string | number;
 }
 
 export interface ReplyRequest {

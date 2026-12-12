@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateDraftRequest, UpdateDraftRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { EmailService } from '../services/email';
+import { sendDraft } from '../services/sender';
 import { hashApiKey } from '../middleware/auth';
 import { generateId, parseDate, validateEmails } from '../lib/idempotency';
 import { SystemLabels } from '../types';
@@ -184,7 +184,6 @@ app.delete('/:inboxId/drafts/:draftId', async (c) => {
 
 app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const emailService = new EmailService();
   const { inboxId, draftId } = c.req.param();
   const body = await c.req.json<{ to?: string | string[] } | undefined>();
   
@@ -205,44 +204,12 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
     return c.json({ name: 'ValidationError', errors: [{ field: 'to', message: 'Recipients required' }] }, 400);
   }
   
-  const threadId = generateId('thr');
-  const messageId = emailService.generateMessageId(inbox.domain);
+  const result = await sendDraft(c.env, db, inbox, draft, to);
   
-  const rawEmail = emailService.buildEmail({
-    from: inbox.email,
-    to,
-    cc: draft.cc,
-    bcc: draft.bcc,
-    subject: draft.subject || '',
-    text: draft.text,
-    html: draft.html,
-    attachments: draft.attachments,
-    headers: draft.headers,
-    messageId,
-  });
-  
-  void rawEmail;
-  
-  const message = await db.createMessage({
-    id: generateId('msg'),
-    threadId,
-    inboxId,
-    messageId,
-    from: inbox.email,
-    to,
-    cc: draft.cc,
-    subject: draft.subject || '',
-    bodyR2Key: `messages/${messageId}`,
-    extractedText: draft.text,
-    extractedHtml: draft.html,
-    labels: [SystemLabels.SENT],
-    direction: 'outbound',
-    draftId,
-  });
-  
-  await db.deleteDraft(draftId);
-  
-  return c.json({ message_id: message?.id, thread_id: threadId }, 201);
+  return c.json(
+    { message_id: result.messageId, thread_id: result.threadId, delivered: result.delivered },
+    201
+  );
 });
 
 // =============================================================================

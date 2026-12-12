@@ -26,6 +26,10 @@ queue = "mailgent-webhooks"
 port = 8787
 local_protocol = "http"
 
+# Cron trigger: deliver scheduled messages and drafts
+[triggers]
+crons = ["*/5 * * * *"]
+
 # Environment variables
 [vars]
 MGENT_VERSION = "0.1.0"
