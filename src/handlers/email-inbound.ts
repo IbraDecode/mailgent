@@ -48,7 +48,16 @@ export async function processInboundEmail(
     }
     
     const toParsed = emailService.parseEmailAddress(to);
-    const inbox = await db.getInboxByEmail(toParsed.email.split('@')[0], toParsed.email.split('@')[1] || '');
+    const [toUser, toDomain] = toParsed.email.split('@');
+    let inbox = await db.getInboxByEmail(toUser, toDomain || '');
+    
+    if (!inbox) {
+      // A verified domain accepts any recipient: provision the inbox on demand
+      const domainRecord = await db.getDomainByName(toDomain || '');
+      if (domainRecord?.status === 'verified') {
+        inbox = await db.createInbox({ id: generateId('ibx'), username: toUser, domain: toDomain });
+      }
+    }
     
     if (!inbox) {
       console.log(`Email received for unknown inbox: ${to}`);

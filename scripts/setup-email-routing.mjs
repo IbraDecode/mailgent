@@ -56,7 +56,9 @@ for (const zone of zones) {
     const action = catchAll.actions?.[0];
     console.log(`  catch-all currently: ${action ? `${action.type} ${JSON.stringify(action.value ?? '')}` : 'none'}`);
 
-    if (!dryRun) {
+    if (action?.type === 'forward') {
+      console.log(`  catch-all left untouched (forwards to ${JSON.stringify(action.value)})`);
+    } else if (!dryRun) {
       await api(`/zones/${zone.id}/email/routing/rules/catch_all`, {
         method: 'PUT',
         body: JSON.stringify({

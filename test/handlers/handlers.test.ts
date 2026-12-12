@@ -66,6 +66,22 @@ describe('Inbound email handler', () => {
     expect(res.status).toBe(404);
   });
 
+  it('provisions an inbox on demand for a verified domain', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO domains (id, name, status, created_at, updated_at) VALUES (?, ?, 'verified', ?, ?)`,
+      args: ['dom_t', 'newdomain.com', Date.now(), Date.now()],
+    });
+
+    const res = await postInbound(env, rawEmail({ To: 'fresh@newdomain.com' }));
+    expect(res.status).toBe(200);
+
+    const inbox = await env.DB._client.execute({
+      sql: 'SELECT id FROM inboxes WHERE username = ? AND domain = ?',
+      args: ['fresh', 'newdomain.com'],
+    });
+    expect(inbox.rows).toHaveLength(1);
+  });
+
   it('stores a received message and saves the raw body', async () => {
     const res = await postInbound(env, rawEmail());
     expect(res.status).toBe(200);
