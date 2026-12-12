@@ -416,12 +416,13 @@ app.get('/:inboxId/messages/:messageId/attachments/:attachmentId', async (c) => 
   
   if (!object) return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
   
-  return c.json({
-    attachment_id: attachment.id,
-    filename: attachment.filename,
-    content_type: attachment.contentType,
-    size: attachment.size,
-    inline: attachment.inline,
+  const disposition = attachment.inline ? 'inline' : 'attachment';
+  const filename = attachment.filename.replace(/["\\\r\n]/g, '_');
+  
+  return c.body(object.body, 200, {
+    'Content-Type': object.contentType || attachment.contentType || 'application/octet-stream',
+    'Content-Disposition': `${disposition}; filename="${filename}"`,
+    'Content-Length': String(object.body.byteLength),
   });
 });
 

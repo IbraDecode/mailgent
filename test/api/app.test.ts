@@ -180,6 +180,38 @@ describe('Messages API', () => {
     expect(sent.body.delivered).toBe(false);
   });
 
+  it('downloads an attachment from storage', async () => {
+    const inbox = await createInbox();
+    const now = Date.now();
+    await env.DB._client.execute({
+      sql: 'INSERT INTO threads (id, inbox_id, subject, last_message_at, created_at) VALUES (?, ?, ?, ?, ?)',
+      args: ['thr_att', inbox.id, 'Att', now, now],
+    });
+    await env.DB._client.execute({
+      sql: `INSERT INTO messages (id, thread_id, inbox_id, message_id, from_, to_, subject, body_r2_key,
+              attachments, labels, direction, created_at, updated_at)
+            VALUES ('msg_att', 'thr_att', ?, '<att@example.com>', 'agent@example.com', '["user@example.org"]',
+              'Att', 'messages/att', ?, '["sent"]', 'outbound', ?, ?)`,
+      args: [
+        inbox.id,
+        JSON.stringify([{ id: 'att_1', filename: 'notes.txt', contentType: 'text/plain', size: 9, inline: false }]),
+        now,
+        now,
+      ],
+    });
+    await env.STORAGE.putAttachment('msg_att', 'att_1', 'notes.txt', new TextEncoder().encode('file body').buffer, 'text/plain');
+
+    const res = await app.fetch(
+      new Request(`http://localhost/v0/inboxes/${inbox.id}/messages/msg_att/attachments/att_1`, { headers }),
+      env as never
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('text/plain');
+    expect(res.headers.get('Content-Disposition')).toContain('attachment');
+    expect(await res.text()).toBe('file body');
+  });
+
   it('validates the recipient and the body', async () => {
     const inbox = await createInbox();
     const badTo = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
