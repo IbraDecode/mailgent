@@ -10,7 +10,8 @@ import { sendOutboundEmail } from '../services/outbound';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { authMiddleware } from '../middleware/auth';
-import { generateId, parsePagination, parseArray, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
+import { generateId, parsePagination, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
+import { filtersFromQuery } from '../lib/filters';
 import { SystemLabels } from '../types';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -34,9 +35,20 @@ app.get('/:inboxId/messages', async (c) => {
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const { limit, ascending } = parsePagination(c);
-  const labels = parseArray(c.req.query('labels'));
-  
-  const result = await db.listMessages(inboxId, { limit, ascending, labels });
+  const { params, error } = filtersFromQuery(c);
+  if (error) {
+    return c.json({ name: 'ValidationError', errors: [{ field: 'filters', message: error }] }, 400);
+  }
+
+  const { query, ...filters } = params;
+
+  // q turns the list into a filtered full-text search
+  if (query) {
+    const result = await db.searchMessages(inboxId, query, limit, filters);
+    return c.json({ count: result.count, limit, data: result.data });
+  }
+
+  const result = await db.listMessages(inboxId, { limit, ascending, ...filters });
   
   return c.json({
     count: result.data.length,

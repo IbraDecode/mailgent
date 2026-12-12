@@ -467,30 +467,82 @@ export class DatabaseService {
     return this.mapMessage(result);
   }
 
+  // WHERE clauses shared by message listing and full-text search.
+  private messageFilters(options: {
+    labels?: string[];
+    before?: number;
+    after?: number;
+    from?: string[];
+    to?: string[];
+    subject?: string[];
+    threadId?: string;
+  }): { where: string[]; bindings: (string | number)[] } {
+    const where: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (options.threadId) {
+      where.push('m.thread_id = ?');
+      bindings.push(options.threadId);
+    }
+
+    // Every requested label must be present (AND semantics)
+    for (const label of options.labels ?? []) {
+      where.push('EXISTS (SELECT 1 FROM json_each(m.labels) WHERE json_each.value = ?)');
+      bindings.push(label);
+    }
+
+    if (options.before !== undefined) {
+      where.push('m.created_at < ?');
+      bindings.push(options.before);
+    }
+    if (options.after !== undefined) {
+      where.push('m.created_at > ?');
+      bindings.push(options.after);
+    }
+
+    for (const value of options.from ?? []) {
+      where.push('LOWER(m.from_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.to ?? []) {
+      where.push('LOWER(m.to_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.subject ?? []) {
+      where.push('LOWER(m.subject) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+
+    return { where, bindings };
+  }
+
   async listMessages(
     inboxId: string,
     options: {
       limit?: number;
       labels?: string[];
-      before?: string;
-      after?: string;
+      before?: number;
+      after?: number;
       from?: string[];
       to?: string[];
       subject?: string[];
+      threadId?: string;
       ascending?: boolean;
     } = {}
   ) {
     const { limit = 20, ascending = false } = options;
     const order = ascending ? 'ASC' : 'DESC';
-    
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
-        WHERE m.inbox_id = ?
+        WHERE m.inbox_id = ?${filters}
         ORDER BY m.created_at ${order}
         LIMIT ?
       `)
-      .bind(inboxId, limit + 1)
+      .bind(inboxId, ...bindings, limit + 1)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -505,16 +557,32 @@ export class DatabaseService {
     };
   }
 
-  async searchMessages(inboxId: string, query: string, limit = 20) {
+  async searchMessages(
+    inboxId: string,
+    query: string,
+    limit = 20,
+    options: {
+      labels?: string[];
+      before?: number;
+      after?: number;
+      from?: string[];
+      to?: string[];
+      subject?: string[];
+      threadId?: string;
+    } = {}
+  ) {
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
         JOIN messages_fts fts ON m.rowid = fts.rowid
-        WHERE m.inbox_id = ? AND messages_fts MATCH ?
+        WHERE m.inbox_id = ? AND messages_fts MATCH ?${filters}
         ORDER BY rank
         LIMIT ?
       `)
-      .bind(inboxId, query, limit)
+      .bind(inboxId, query, ...bindings, limit)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -726,6 +794,62 @@ export class DatabaseService {
 
   async deleteDraft(id: string) {
     await this.db.prepare('DELETE FROM drafts WHERE id = ?').bind(id).run();
+  }
+
+  // =============================================================================
+  // Saved searches
+  // =============================================================================
+
+  async createSavedSearch(data: {
+    id: string;
+    inboxId: string;
+    name: string;
+    params: import('../types').SavedSearchParams;
+  }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO saved_searches (id, inbox_id, name, params, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .bind(data.id, data.inboxId, data.name, JSON.stringify(data.params), now, now)
+      .run();
+
+    return this.getSavedSearch(data.id);
+  }
+
+  async getSavedSearch(id: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE id = ?')
+      .bind(id)
+      .first();
+
+    return result ? this.mapSavedSearch(result) : null;
+  }
+
+  async listSavedSearches(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE inbox_id = ? ORDER BY created_at DESC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapSavedSearch(r));
+  }
+
+  async deleteSavedSearch(id: string) {
+    await this.db.prepare('DELETE FROM saved_searches WHERE id = ?').bind(id).run();
+  }
+
+  private mapSavedSearch(row: Record<string, unknown>): import('../types').SavedSearch {
+    const search = toCamelCase(row) as Record<string, unknown>;
+    return {
+      id: search.id as string,
+      inboxId: search.inboxId as string,
+      name: search.name as string,
+      params: JSON.parse(String(search.params ?? '{}')),
+      createdAt: search.createdAt as number,
+      updatedAt: search.updatedAt as number,
+    };
   }
 
   // =============================================================================

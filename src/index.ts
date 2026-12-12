@@ -13,6 +13,7 @@ import messagesRoute from './api/messages';
 import threadsRoute from './api/threads';
 import draftsRoute from './api/drafts';
 import webhooksRoute from './api/webhooks';
+import searchesRoute from './api/searches';
 import authRoute from './api/auth';
 
 // Handlers
@@ -75,6 +76,9 @@ v0.route('/inboxes', threadsRoute);
 
 // Inbox-specific draft routes
 v0.route('/inboxes', draftsRoute);
+
+// Inbox-specific saved search routes
+v0.route('/inboxes', searchesRoute);
 
 // Webhook routes
 v0.route('/webhooks', webhooksRoute);

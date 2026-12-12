@@ -254,6 +254,44 @@ export interface CreateDraftRequest {
 export interface UpdateDraftRequest extends Partial<CreateDraftRequest> {}
 
 // =============================================================================
+// Saved Searches
+// =============================================================================
+
+// Filters stored with a saved search. Timestamps are epoch milliseconds.
+export interface SavedSearchParams {
+  query?: string;
+  labels?: string[];
+  before?: number;
+  after?: number;
+  from?: string[];
+  to?: string[];
+  subject?: string[];
+  threadId?: string;
+}
+
+export interface SavedSearch {
+  id: string;
+  inboxId: string;
+  name: string;
+  params: SavedSearchParams;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// Dates may be epoch milliseconds or ISO 8601 strings on the way in.
+export interface CreateSavedSearchRequest {
+  name: string;
+  query?: string;
+  labels?: string[];
+  before?: string | number;
+  after?: string | number;
+  from?: string | string[];
+  to?: string | string[];
+  subject?: string | string[];
+  threadId?: string;
+}
+
+// =============================================================================
 // Webhook
 // =============================================================================
 

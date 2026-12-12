@@ -142,6 +142,25 @@ A non-default inbox domain must be registered and verified first.
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
 
+`GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or
+comma-separated): `labels` (all must match), `from`, `to`, `subject`,
+`before`/`after` (ISO date or epoch ms), `thread_id`, and `q` to combine a
+full-text query with the filters.
+
+### Saved Searches
+
+Named filter sets stored per inbox. A saved search takes the same filters as
+the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
+`after`, `threadId`) and can be run again at any time.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/inboxes/:id/searches` | List saved searches |
+| `POST` | `/v0/inboxes/:id/searches` | Create a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id` | Get a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id/messages` | Run a saved search |
+| `DELETE` | `/v0/inboxes/:id/searches/:id` | Delete a saved search |
+
 ### Threads
 
 | Method | Path | Purpose |

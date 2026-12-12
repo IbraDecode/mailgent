@@ -25,7 +25,9 @@ dikerjakan sendiri-sendiri.
 
 ## Fitur produk
 
-- Pencarian tersimpan & filter lanjutan (label, tanggal, thread).
+- [x] Pencarian tersimpan & filter lanjutan (label, tanggal, thread): filter
+  `labels`/`from`/`to`/`subject`/`before`/`after`/`thread_id` dan `q` pada list
+  pesan, plus saved search per inbox (`/v0/inboxes/:id/searches`).
 - Lampiran penuh: penyimpanan ke bucket, download via signed URL.
 - Scheduled send: worker cron memproses `scheduled_for`.
 - Webhook: retry dengan backoff, event delivery log, signing yang konsisten
