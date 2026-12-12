@@ -244,6 +244,27 @@ describe('Messages API', () => {
     expect(await res.text()).toBe('file body');
   });
 
+  it('exports the mailbox as JSONL', async () => {
+    const inbox = await createInbox();
+    for (const subject of ['first', 'second']) {
+      await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+        ...json({ to: ['user@example.org'], subject, text: 'body' }),
+        headers: { ...headers, 'Content-Type': 'application/json' },
+      });
+    }
+
+    const res = await app.fetch(
+      new Request(`http://localhost/v0/inboxes/${inbox.id}/messages/export`, { headers }),
+      env as never
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('application/x-ndjson');
+    expect(res.headers.get('Content-Disposition')).toContain('attachment');
+
+    const lines = (await res.text()).trim().split('\n').map(l => JSON.parse(l));
+    expect(lines.map(l => l.subject)).toEqual(['first', 'second']);
+  });
+
   it('validates the recipient and the body', async () => {
     const inbox = await createInbox();
     const badTo = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {

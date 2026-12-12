@@ -516,8 +516,16 @@ export class DatabaseService {
     return { where, bindings };
   }
 
-  async listMessages(
-    inboxId: string,
+  // Every message of an inbox, oldest first (used by the mailbox export)
+  async allMessagesForInbox(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM messages WHERE inbox_id = ? ORDER BY created_at ASC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapMessage(r));
+  }
+  async listMessages(    inboxId: string,
     options: {
       limit?: number;
       labels?: string[];

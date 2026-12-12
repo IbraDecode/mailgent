@@ -80,6 +80,29 @@ app.get('/:inboxId/messages/search', async (c) => {
 });
 
 // =============================================================================
+// Export Mailbox
+// GET /v0/inboxes/:id/messages/export
+// One JSON object per line (JSONL), oldest message first.
+// Registered before /:messageId so "export" is not treated as an id.
+// =============================================================================
+
+app.get('/:inboxId/messages/export', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const inboxId = c.req.param('inboxId');
+
+  const inbox = await db.getInbox(inboxId);
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
+  const messages = await db.allMessagesForInbox(inboxId);
+  const lines = messages.map(m => JSON.stringify(m)).join('\n');
+
+  return c.body(lines ? `${lines}\n` : '', 200, {
+    'Content-Type': 'application/x-ndjson',
+    'Content-Disposition': `attachment; filename="mailbox-${inboxId}.jsonl"`,
+  });
+});
+
+// =============================================================================
 // Get Message
 // GET /v0/inboxes/:id/messages/:messageId
 // =============================================================================
