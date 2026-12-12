@@ -20,7 +20,7 @@ dikerjakan sendiri-sendiri.
 
 - Organisasi/tenant di atas API key (saat ini semua key satu scope).
 - [x] Rate limiting per API key (fixed window di D1, `RATE_LIMIT_PER_MINUTE`).
-- Rotasi & expiry API key, scope per key (read-only, admin).
+- [x] Expiry & scope API key (`*`, `read`, `write`); rotasi = buat key baru lalu hapus yang lama.
 - Autentikasi request inbound (verifikasi signature provider).
 
 ## Fitur produk

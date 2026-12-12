@@ -9,7 +9,7 @@ import { createStorage } from '../services/storage';
 import { sendOutboundEmail } from '../services/outbound';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, parseArray, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
 import { SystemLabels } from '../types';
 
@@ -19,25 +19,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<Response | void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
-    return;
-  }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Messages

@@ -28,26 +28,42 @@ export class DatabaseService {
   // API Keys
   // =============================================================================
 
+  private mapApiKey(row: Record<string, unknown>): import('../types').ApiKey {
+    const key = toCamelCase(row) as Record<string, unknown>;
+    const scopes = key.scopes ? JSON.parse(String(key.scopes)) : ['*'];
+    return {
+      ...(key as unknown as import('../types').ApiKey),
+      organizationId: (key.organizationId as string) ?? 'default',
+      scopes,
+    };
+  }
+
   async getApiKeyByHash(keyHash: string) {
     const result = await this.db
       .prepare('SELECT * FROM api_keys WHERE key_hash = ?')
       .bind(keyHash)
       .first();
     
-    return result ? toCamelCase(result) as import('../types').ApiKey : null;
+    return result ? this.mapApiKey(result) : null;
   }
 
-  async createApiKey(id: string, name: string, keyHash: string) {
+  async createApiKey(
+    id: string,
+    name: string,
+    keyHash: string,
+    options: { expiresAt?: number; scopes?: string[] } = {}
+  ) {
     const now = Date.now();
+    const scopes = options.scopes ?? ['*'];
     await this.db
       .prepare(`
-        INSERT INTO api_keys (id, name, key_hash, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO api_keys (id, name, key_hash, expires_at, scopes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
       `)
-      .bind(id, name, keyHash, now)
+      .bind(id, name, keyHash, options.expiresAt ?? null, JSON.stringify(scopes), now)
       .run();
 
-    return { id, name, keyHash, createdAt: now };
+    return { id, name, keyHash, scopes, expiresAt: options.expiresAt, createdAt: now };
   }
 
   async updateApiKeyLastUsed(id: string) {
@@ -59,7 +75,7 @@ export class DatabaseService {
   }
 
   async listApiKeys(limit = 20, _pageToken?: string) {
-    let query = 'SELECT id, name, created_at, last_used_at FROM api_keys';
+    let query = 'SELECT id, name, created_at, last_used_at, expires_at, scopes FROM api_keys';
     const bindings: (string | number)[] = [];
 
     if (limit) {
@@ -68,7 +84,7 @@ export class DatabaseService {
     }
 
     const results = await this.db.prepare(query).bind(...bindings).all();
-    const items = results.results.map(r => toCamelCase(r));
+    const items = results.results.map(r => this.mapApiKey(r));
 
     return {
       count: items.length,

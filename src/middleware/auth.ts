@@ -23,34 +23,40 @@ export async function hashApiKey(apiKey: string): Promise<string> {
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Auth middleware factory
-export function authMiddleware(env: Env) {
-  const db = new DatabaseService(env.DB);
-
-  return async (c: Context, next: Next): Promise<Response | void> => {
+// Auth middleware: validates the API key, its expiry and its scopes
+export function authMiddleware() {
+  return async (c: Context<{ Bindings: Env }>, next: Next): Promise<Response | void> => {
     const authHeader = c.req.header('Authorization');
     
     if (!authHeader) {
       return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
-      return;
     }
 
-    let apiKey = authHeader;
-    if (authHeader.startsWith('Bearer ')) {
-      apiKey = authHeader.slice(7);
-    }
+    const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
 
     if (!apiKey) {
       return c.json({ name: 'Error', message: 'API key required' }, 401);
-      return;
     }
 
-    const keyHash = await hashApiKey(apiKey);
-    const keyRecord = await db.getApiKeyByHash(keyHash);
+    const db = new DatabaseService(c.env.DB);
+    const keyRecord = await db.getApiKeyByHash(await hashApiKey(apiKey));
 
     if (!keyRecord) {
       return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
-      return;
+    }
+
+    if (keyRecord.expiresAt && keyRecord.expiresAt <= Date.now()) {
+      return c.json({ name: 'Error', message: 'API key expired' }, 401);
+    }
+
+    const scopes = keyRecord.scopes?.length ? keyRecord.scopes : ['*'];
+    const isRead = c.req.method === 'GET' || c.req.method === 'HEAD';
+    const allowed =
+      scopes.includes('*') ||
+      (isRead && scopes.includes('read')) ||
+      (!isRead && scopes.includes('write'));
+    if (!allowed) {
+      return c.json({ name: 'Error', message: 'API key lacks permission for this request' }, 403);
     }
 
     await db.updateApiKeyLastUsed(keyRecord.id);
@@ -68,10 +74,9 @@ export function authMiddleware(env: Env) {
 }
 
 // Optional auth - doesn't fail if no key provided
-export function optionalAuthMiddleware(env: Env) {
-  const db = new DatabaseService(env.DB);
-
-  return async (c: Context, next: Next): Promise<Response | void> => {
+export function optionalAuthMiddleware() {
+  return async (c: Context<{ Bindings: Env }>, next: Next): Promise<Response | void> => {
+    const db = new DatabaseService(c.env.DB);
     const authHeader = c.req.header('Authorization');
     
     if (!authHeader) {
@@ -93,8 +98,8 @@ export function optionalAuthMiddleware(env: Env) {
         c.set('apiKey', keyRecord);
         c.set('identity', {
           scopeType: 'organization',
-          scopeId: 'org_001',
-          organizationId: 'org_001',
+          scopeId: keyRecord.organizationId,
+          organizationId: keyRecord.organizationId,
           apiKeyId: keyRecord.id,
         });
       }

@@ -90,6 +90,38 @@ describe('Auth API', () => {
     expect(res.status).toBe(400);
   });
 
+  it('creates read-only keys that cannot write', async () => {
+    const created = await request(env, '/v0/auth/api-keys', {
+      ...json({ name: 'ro', scopes: ['read'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.scopes).toEqual(['read']);
+
+    const ro = authHeader(created.body.key);
+    expect((await request(env, '/v0/inboxes', { headers: ro })).status).toBe(200);
+
+    const write = await request(env, '/v0/inboxes', {
+      ...json({ username: 'x', domain: 'mailgent.local' }),
+      headers: { ...ro, 'Content-Type': 'application/json' },
+    });
+    expect(write.status).toBe(403);
+  });
+
+  it('rejects invalid scopes and expiry', async () => {
+    const badScope = await request(env, '/v0/auth/api-keys', {
+      ...json({ name: 'bad', scopes: ['admin'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(badScope.status).toBe(400);
+
+    const badExpiry = await request(env, '/v0/auth/api-keys', {
+      ...json({ name: 'bad', expiresAt: 'not-a-date' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(badExpiry.status).toBe(400);
+  });
+
   it('rejects an invalid key', async () => {
     const res = await request(env, '/v0/auth/me', { headers: authHeader('nope') });
     expect(res.status).toBe(401);

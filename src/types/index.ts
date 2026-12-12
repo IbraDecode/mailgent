@@ -29,6 +29,9 @@ export interface ApiKey {
   organizationId: string;
   createdAt: number;
   lastUsedAt?: number;
+  expiresAt?: number;
+  // "*" = full access, otherwise any of "read" (GET/HEAD) and "write"
+  scopes: string[];
 }
 
 // =============================================================================
