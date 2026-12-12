@@ -46,6 +46,23 @@ app.get('/:id', async (c) => {
 });
 
 // =============================================================================
+// Webhook delivery log
+// GET /v0/webhooks/:id/deliveries
+// =============================================================================
+
+app.get('/:id/deliveries', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const webhook = await db.getWebhook(c.req.param('id'));
+
+  if (!webhook) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
+
+  const limit = Math.min(parseInt(c.req.query('limit') || '50', 10) || 50, 200);
+  const data = await db.listWebhookDeliveries(webhook.id, limit);
+
+  return c.json({ count: data.length, limit, data });
+});
+
+// =============================================================================
 // Create Webhook
 // POST /v0/webhooks
 // =============================================================================

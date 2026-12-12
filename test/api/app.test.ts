@@ -324,4 +324,23 @@ describe('Webhooks API', () => {
     const del = await request(env, `/v0/webhooks/${created.body.id}`, { method: 'DELETE', headers });
     expect(del.status).toBe(200);
   });
+
+  it('lists the delivery log of a webhook', async () => {
+    const created = await request(env, '/v0/webhooks', {
+      ...json({ url: 'https://example.org/hook', eventTypes: ['message.received'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    const id = created.body.id;
+
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhook_deliveries (id, webhook_id, event_type, success, response_status, created_at)
+            VALUES ('dlv_1', ?, 'message.received', 1, 200, ?)`,
+      args: [id, Date.now()],
+    });
+
+    const log = await request(env, `/v0/webhooks/${id}/deliveries`, { headers });
+    expect(log.status).toBe(200);
+    expect(log.body.count).toBe(1);
+    expect(log.body.data[0].responseStatus).toBe(200);
+  });
 });
