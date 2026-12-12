@@ -5,8 +5,20 @@
 // Environment bindings
 export interface Env {
   DB: D1Database;
-  STORAGE: R2Bucket;
   WEBHOOK_QUEUE: Queue;
+  // Optional: Cloudflare Email Routing send binding for outbound delivery
+  SEND_EMAIL?: SendEmail;
+  // Optional: requests per minute per API key (default 120)
+  RATE_LIMIT_PER_MINUTE?: string;
+  // Optional: when set, POST /inbound requires a valid Mgent-Signature
+  // (HMAC-SHA256 over "<timestamp>.<body>") made with this secret.
+  INBOUND_SIGNING_SECRET?: string;
+  // S3-compatible object storage
+  S3_ENDPOINT: string;
+  S3_BUCKET: string;
+  S3_REGION: string;
+  S3_ACCESS_KEY_ID: string;
+  S3_SECRET_ACCESS_KEY: string;
 }
 
 // =============================================================================
@@ -20,6 +32,9 @@ export interface ApiKey {
   organizationId: string;
   createdAt: number;
   lastUsedAt?: number;
+  expiresAt?: number;
+  // "*" = full access, otherwise any of "read" (GET/HEAD) and "write"
+  scopes: string[];
 }
 
 // =============================================================================
@@ -35,6 +50,31 @@ export interface Inbox {
   status: 'active' | 'suspended';
   createdAt: number;
   updatedAt: number;
+}
+
+// =============================================================================
+// Domain
+// =============================================================================
+
+export type DomainStatus = 'pending' | 'verified' | 'disabled';
+
+export interface Domain {
+  id: string;
+  name: string;
+  status: DomainStatus;
+  dkimPublicKey?: string;
+  verificationToken?: string;
+  createdAt: number;
+  verifiedAt?: number;
+  updatedAt: number;
+}
+
+export interface CreateDomainRequest {
+  name: string;
+}
+
+export interface UpdateDomainRequest {
+  status?: DomainStatus;
 }
 
 export interface CreateInboxRequest {
@@ -128,6 +168,8 @@ export interface SendMessageRequest {
   attachments?: SendAttachment[];
   headers?: Record<string, string>;
   labels?: string[];
+  // ISO 8601 string or epoch milliseconds; the message is sent by the cron
+  scheduledFor?: string | number;
 }
 
 export interface ReplyRequest {
@@ -213,6 +255,44 @@ export interface CreateDraftRequest {
 }
 
 export interface UpdateDraftRequest extends Partial<CreateDraftRequest> {}
+
+// =============================================================================
+// Saved Searches
+// =============================================================================
+
+// Filters stored with a saved search. Timestamps are epoch milliseconds.
+export interface SavedSearchParams {
+  query?: string;
+  labels?: string[];
+  before?: number;
+  after?: number;
+  from?: string[];
+  to?: string[];
+  subject?: string[];
+  threadId?: string;
+}
+
+export interface SavedSearch {
+  id: string;
+  inboxId: string;
+  name: string;
+  params: SavedSearchParams;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// Dates may be epoch milliseconds or ISO 8601 strings on the way in.
+export interface CreateSavedSearchRequest {
+  name: string;
+  query?: string;
+  labels?: string[];
+  before?: string | number;
+  after?: string | number;
+  from?: string | string[];
+  to?: string | string[];
+  subject?: string | string[];
+  threadId?: string;
+}
 
 // =============================================================================
 // Webhook

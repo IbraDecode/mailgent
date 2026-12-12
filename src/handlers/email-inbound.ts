@@ -4,29 +4,53 @@
 // ============================================================================
 
 import { Context } from 'hono';
-import type { Env, WebhookPayload } from '../types';
+import type { Attachment, Env, WebhookPayload } from '../types';
 import { DatabaseService } from '../services/db';
-import { StorageService } from '../services/storage';
+import { createStorage } from '../services/storage';
 import { EmailService } from '../services/email';
+import { parseRawEmail } from '../services/mime';
 import { reconstructReply } from '../services/quote';
 import { generateId } from '../lib/idempotency';
+import { signPayload, verifySignature } from '../lib/signature';
 import { SystemLabels } from '../types';
 
 const MAX_FAILURES = 5;
 
+// HTTP inbound endpoint. When INBOUND_SIGNING_SECRET is configured the request
+// must carry a valid Mgent-Signature over its raw body; the Email Routing
+// email() handler calls processInboundEmail directly and is already
+// authenticated by Cloudflare.
 export default async function emailInboundHandler(c: Context<{ Bindings: Env }>) {
-  const db = new DatabaseService(c.env.DB);
-  const storage = new StorageService(c.env.STORAGE);
+  const rawEmail = await c.req.text();
+
+  const secret = c.env.INBOUND_SIGNING_SECRET;
+  if (secret) {
+    const signature = c.req.header('Mgent-Signature');
+    if (!signature || !(await verifySignature(rawEmail, signature, secret))) {
+      return c.json({ name: 'Error', message: 'Invalid or missing Mgent-Signature' }, 401);
+    }
+  }
+
+  const result = await processInboundEmail(rawEmail, c.env);
+  return c.json(result.body, result.status as 200);
+}
+
+// Shared by the HTTP endpoint and the Cloudflare Email Routing email() handler.
+export async function processInboundEmail(
+  rawEmail: string,
+  env: Env
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const db = new DatabaseService(env.DB);
+  const storage = createStorage(env);
   const emailService = new EmailService();
-  
+
   try {
-    const rawEmail = await c.req.text();
-    
     if (!rawEmail) {
-      return c.json({ error: 'No email content provided' }, 400);
+      return { status: 400, body: { error: 'No email content provided' } };
     }
     
-    const headers = parseHeaders(rawEmail);
+    const parsed = parseRawEmail(rawEmail);
+    const headers = parsed.headers;
     
     const from = headers['from'];
     const to = headers['to'];
@@ -36,18 +60,27 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
     const references = headers['references']?.split(' ').filter(Boolean) || [];
     
     if (!from || !to) {
-      return c.json({ error: 'Missing required headers (From, To)' }, 400);
+      return { status: 400, body: { error: 'Missing required headers (From, To)' } };
     }
     
     const toParsed = emailService.parseEmailAddress(to);
-    const inbox = await db.getInboxByEmail(toParsed.email.split('@')[0], toParsed.email.split('@')[1] || '');
+    const [toUser, toDomain] = toParsed.email.split('@');
+    let inbox = await db.getInboxByEmail(toUser, toDomain || '');
+    
+    if (!inbox) {
+      // A verified domain accepts any recipient: provision the inbox on demand
+      const domainRecord = await db.getDomainByName(toDomain || '');
+      if (domainRecord?.status === 'verified') {
+        inbox = await db.createInbox({ id: generateId('ibx'), username: toUser, domain: toDomain });
+      }
+    }
     
     if (!inbox) {
       console.log(`Email received for unknown inbox: ${to}`);
-      return c.json({ error: 'Inbox not found' }, 404);
+      return { status: 404, body: { error: 'Inbox not found' } };
     }
     
-    const { text, html, attachments } = parseEmailBody(rawEmail);
+    const { text, html, attachments } = parsed;
     
     let threadId: string;
     
@@ -96,8 +129,29 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
     
     const labels = [SystemLabels.RECEIVED];
     
+    // Persist attachment bodies to the bucket before recording the message
+    const messageDbId = generateId('msg');
+    const storedAttachments: Attachment[] = [];
+    for (const attachment of attachments) {
+      await storage.putAttachment(
+        messageDbId,
+        attachment.id,
+        attachment.filename,
+        attachment.data.buffer as ArrayBuffer,
+        attachment.contentType
+      );
+      storedAttachments.push({
+        id: attachment.id,
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.data.byteLength,
+        inline: attachment.inline,
+        ...(attachment.contentId ? { contentId: attachment.contentId } : {}),
+      });
+    }
+    
     const message = await db.createMessage({
-      id: generateId('msg'),
+      id: messageDbId,
       threadId,
       inboxId: inbox.id,
       messageId,
@@ -106,7 +160,7 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
       to: [toParsed.email],
       subject: subject || '(no subject)',
       bodyR2Key,
-      attachments,
+      attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
       extractedText,
       extractedHtml,
       references,
@@ -114,105 +168,19 @@ export default async function emailInboundHandler(c: Context<{ Bindings: Env }>)
       direction: 'inbound',
     });
     
-    await dispatchWebhooks(c.env, db, inbox.id, {
+    await dispatchWebhooks(env, db, inbox.id, {
       type: 'event',
       eventType: 'message.received',
       eventId: generateId('evt'),
       message: message!,
     });
     
-    return c.json({ success: true, messageId: message?.id });
+    return { status: 200, body: { success: true, messageId: message?.id } };
     
   } catch (error) {
     console.error('Error processing inbound email:', error);
-    return c.json({ error: 'Internal server error' }, 500);
+    return { status: 500, body: { error: 'Internal server error' } };
   }
-}
-
-function parseHeaders(rawEmail: string): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const lines = rawEmail.split(/\r?\n/);
-  
-  let currentKey = '';
-  let currentValue = '';
-  
-  for (const line of lines) {
-    if (line.trim() === '') break;
-    
-    if (/^[ \t]/.test(line)) {
-      currentValue += ' ' + line.trim();
-      continue;
-    }
-    
-    if (currentKey) {
-      headers[currentKey.toLowerCase()] = currentValue.trim();
-    }
-    
-    const colonIndex = line.indexOf(':');
-    if (colonIndex > 0) {
-      currentKey = line.slice(0, colonIndex).trim();
-      currentValue = line.slice(colonIndex + 1).trim();
-    }
-  }
-  
-  if (currentKey) {
-    headers[currentKey.toLowerCase()] = currentValue.trim();
-  }
-  
-  return headers;
-}
-
-function parseEmailBody(rawEmail: string): {
-  text: string | undefined;
-  html: string | undefined;
-  attachments: import('../types').Attachment[];
-} {
-  const lines = rawEmail.split(/\r?\n/);
-  let bodyStartIndex = 0;
-  
-  const textParts: string[] = [];
-  const htmlParts: string[] = [];
-  const attachments: import('../types').Attachment[] = [];
-  
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === '') {
-      bodyStartIndex = i + 1;
-      break;
-    }
-  }
-  
-  const body = lines.slice(bodyStartIndex).join('\n');
-  const headers = parseHeaders(rawEmail);
-  const contentType = headers['content-type'] || '';
-  
-  if (contentType.includes('text/plain')) {
-    textParts.push(body);
-  } else if (contentType.includes('text/html')) {
-    htmlParts.push(body);
-  } else if (contentType.includes('multipart')) {
-    const textMatch = body.match(/Content-Type: text\/plain[\s\S]*?\n\n([\s\S]*?)(?=--\w+--|$)/i);
-    const htmlMatch = body.match(/Content-Type: text\/html[\s\S]*?\n\n([\s\S]*?)(?=--\w+--|$)/i);
-    
-    if (textMatch) textParts.push(textMatch[1].trim());
-    if (htmlMatch) htmlParts.push(htmlMatch[1].trim());
-    
-    const attachmentMatches = body.matchAll(/Content-Disposition: attachment; filename="([^"]*)"[\s\S]*?Content-Type: ([^\n]*)/gi);
-    for (const match of attachmentMatches) {
-      attachments.push({
-        id: generateId('att'),
-        filename: match[1],
-        contentType: match[2].trim(),
-        size: 0,
-        inline: false,
-      });
-    }
-  }
-  
-  return {
-    text: textParts[0] || undefined,
-    html: htmlParts[0] || undefined,
-    attachments,
-  };
 }
 
 async function dispatchWebhooks(
@@ -252,27 +220,4 @@ async function dispatchWebhooks(
       }
     }
   }
-}
-
-async function signPayload(payload: string, secret: string): Promise<string> {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signatureInput = `${timestamp}.${payload}`;
-  
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(secret);
-  const messageData = encoder.encode(signatureInput);
-  
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  
-  const signature = await crypto.subtle.sign('HMAC', cryptoKey, messageData);
-  const signatureArray = Array.from(new Uint8Array(signature));
-  const signatureHex = signatureArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  
-  return `t=${timestamp},v1=${signatureHex}`;
 }

@@ -14,6 +14,13 @@ function toCamelCase<T>(obj: Record<string, unknown>): T {
   return result as T;
 }
 
+// Random token for DNS-based domain ownership verification
+function generateVerificationToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class DatabaseService {
   constructor(private db: D1Database) {}
 
@@ -21,26 +28,43 @@ export class DatabaseService {
   // API Keys
   // =============================================================================
 
+  private mapApiKey(row: Record<string, unknown>): import('../types').ApiKey {
+    const key = toCamelCase(row) as Record<string, unknown>;
+    const scopes = key.scopes ? JSON.parse(String(key.scopes)) : ['*'];
+    return {
+      ...(key as unknown as import('../types').ApiKey),
+      organizationId: (key.organizationId as string) ?? 'default',
+      scopes,
+    };
+  }
+
   async getApiKeyByHash(keyHash: string) {
     const result = await this.db
       .prepare('SELECT * FROM api_keys WHERE key_hash = ?')
       .bind(keyHash)
       .first();
     
-    return result ? toCamelCase(result) as import('../types').ApiKey : null;
+    return result ? this.mapApiKey(result) : null;
   }
 
-  async createApiKey(id: string, name: string, keyHash: string) {
+  async createApiKey(
+    id: string,
+    name: string,
+    keyHash: string,
+    options: { expiresAt?: number; scopes?: string[]; organizationId?: string } = {}
+  ) {
     const now = Date.now();
+    const scopes = options.scopes ?? ['*'];
+    const organizationId = options.organizationId ?? 'default';
     await this.db
       .prepare(`
-        INSERT INTO api_keys (id, name, key_hash, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO api_keys (id, name, key_hash, expires_at, scopes, organization_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .bind(id, name, keyHash, now)
+      .bind(id, name, keyHash, options.expiresAt ?? null, JSON.stringify(scopes), organizationId, now)
       .run();
 
-    return { id, name, keyHash, createdAt: now };
+    return { id, name, keyHash, scopes, expiresAt: options.expiresAt, organizationId, createdAt: now };
   }
 
   async updateApiKeyLastUsed(id: string) {
@@ -52,7 +76,7 @@ export class DatabaseService {
   }
 
   async listApiKeys(limit = 20, _pageToken?: string) {
-    let query = 'SELECT id, name, created_at, last_used_at FROM api_keys';
+    let query = 'SELECT id, name, created_at, last_used_at, expires_at, scopes FROM api_keys';
     const bindings: (string | number)[] = [];
 
     if (limit) {
@@ -61,7 +85,7 @@ export class DatabaseService {
     }
 
     const results = await this.db.prepare(query).bind(...bindings).all();
-    const items = results.results.map(r => toCamelCase(r));
+    const items = results.results.map(r => this.mapApiKey(r));
 
     return {
       count: items.length,
@@ -176,6 +200,111 @@ export class DatabaseService {
   }
 
   // =============================================================================
+  // Domains
+  // =============================================================================
+
+  async createDomain(data: { id: string; name: string; organizationId?: string; dkimPublicKey?: string }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO domains (id, name, status, dkim_public_key, verification_token, organization_id, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
+      `)
+      .bind(data.id, data.name, data.dkimPublicKey || null, generateVerificationToken(), data.organizationId ?? 'default', now, now)
+      .run();
+
+    return this.getDomain(data.id);
+  }
+
+  async getDomain(id: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM domains WHERE id = ?')
+      .bind(id)
+      .first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  async getDomainByName(name: string, organizationId = 'default') {
+    const result = await this.db
+      .prepare('SELECT * FROM domains WHERE name = ? AND organization_id = ?')
+      .bind(name, organizationId)
+      .first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  async listDomains(limit = 20, ascending = false, organizationId = 'default') {
+    const order = ascending ? 'ASC' : 'DESC';
+    const results = await this.db
+      .prepare(`SELECT * FROM domains WHERE organization_id = ? ORDER BY created_at ${order} LIMIT ?`)
+      .bind(organizationId, limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r) as import('../types').Domain);
+  }
+
+  async updateDomain(
+    id: string,
+    data: { status?: import('../types').DomainStatus; dkimPublicKey?: string }
+  ) {
+    const now = Date.now();
+    const updates: string[] = ['updated_at = ?'];
+    const bindings: (string | number | null)[] = [now];
+
+    if (data.status !== undefined) {
+      updates.push('status = ?');
+      bindings.push(data.status);
+      if (data.status === 'verified') {
+        updates.push('verified_at = ?');
+        bindings.push(now);
+      }
+    }
+    if (data.dkimPublicKey !== undefined) {
+      updates.push('dkim_public_key = ?');
+      bindings.push(data.dkimPublicKey);
+    }
+
+    bindings.push(id);
+
+    await this.db
+      .prepare(`UPDATE domains SET ${updates.join(', ')} WHERE id = ?`)
+      .bind(...bindings)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  async deleteDomain(id: string) {
+    await this.db.prepare('DELETE FROM domains WHERE id = ?').bind(id).run();
+  }
+
+  async setDomainVerificationToken(id: string, token: string) {
+    await this.db
+      .prepare('UPDATE domains SET verification_token = ?, updated_at = ? WHERE id = ?')
+      .bind(token, Date.now(), id)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  // Returns the domain, generating its verification token on first use
+  async ensureDomainVerificationToken(id: string) {
+    const domain = await this.getDomain(id);
+    if (!domain || domain.verificationToken) return domain;
+    return this.setDomainVerificationToken(id, generateVerificationToken());
+  }
+
+  async countInboxesForDomain(domain: string) {
+    const result = await this.db
+      .prepare('SELECT COUNT(*) AS count FROM inboxes WHERE domain = ?')
+      .bind(domain)
+      .first();
+
+    return Number((result as { count?: number } | null)?.count ?? 0);
+  }
+
+  // =============================================================================
   // Threads
   // =============================================================================
 
@@ -272,8 +401,11 @@ export class DatabaseService {
     direction: 'inbound' | 'outbound';
     scheduledFor?: number;
     draftId?: string;
+    // Original timestamp when importing an old message; defaults to now
+    createdAt?: number;
   }) {
     const now = Date.now();
+    const createdAt = data.createdAt ?? now;
     
     await this.db
       .prepare(`
@@ -282,7 +414,7 @@ export class DatabaseService {
           from_, to_, cc, bcc, subject,
           body_r2_key, attachments,
           extracted_text, extracted_html,
-          references, labels, direction,
+          "references", labels, direction,
           scheduled_for, draft_id,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -307,7 +439,7 @@ export class DatabaseService {
         data.direction,
         data.scheduledFor || null,
         data.draftId || null,
-        now,
+        createdAt,
         now
       )
       .run();
@@ -338,30 +470,90 @@ export class DatabaseService {
     return this.mapMessage(result);
   }
 
-  async listMessages(
-    inboxId: string,
+  // WHERE clauses shared by message listing and full-text search.
+  private messageFilters(options: {
+    labels?: string[];
+    before?: number;
+    after?: number;
+    from?: string[];
+    to?: string[];
+    subject?: string[];
+    threadId?: string;
+  }): { where: string[]; bindings: (string | number)[] } {
+    const where: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (options.threadId) {
+      where.push('m.thread_id = ?');
+      bindings.push(options.threadId);
+    }
+
+    // Every requested label must be present (AND semantics)
+    for (const label of options.labels ?? []) {
+      where.push('EXISTS (SELECT 1 FROM json_each(m.labels) WHERE json_each.value = ?)');
+      bindings.push(label);
+    }
+
+    if (options.before !== undefined) {
+      where.push('m.created_at < ?');
+      bindings.push(options.before);
+    }
+    if (options.after !== undefined) {
+      where.push('m.created_at > ?');
+      bindings.push(options.after);
+    }
+
+    for (const value of options.from ?? []) {
+      where.push('LOWER(m.from_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.to ?? []) {
+      where.push('LOWER(m.to_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.subject ?? []) {
+      where.push('LOWER(m.subject) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+
+    return { where, bindings };
+  }
+
+  // Every message of an inbox, oldest first (used by the mailbox export)
+  async allMessagesForInbox(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM messages WHERE inbox_id = ? ORDER BY created_at ASC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapMessage(r));
+  }
+  async listMessages(    inboxId: string,
     options: {
       limit?: number;
       labels?: string[];
-      before?: string;
-      after?: string;
+      before?: number;
+      after?: number;
       from?: string[];
       to?: string[];
       subject?: string[];
+      threadId?: string;
       ascending?: boolean;
     } = {}
   ) {
     const { limit = 20, ascending = false } = options;
     const order = ascending ? 'ASC' : 'DESC';
-    
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
-        WHERE m.inbox_id = ?
+        WHERE m.inbox_id = ?${filters}
         ORDER BY m.created_at ${order}
         LIMIT ?
       `)
-      .bind(inboxId, limit + 1)
+      .bind(inboxId, ...bindings, limit + 1)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -376,16 +568,32 @@ export class DatabaseService {
     };
   }
 
-  async searchMessages(inboxId: string, query: string, limit = 20) {
+  async searchMessages(
+    inboxId: string,
+    query: string,
+    limit = 20,
+    options: {
+      labels?: string[];
+      before?: number;
+      after?: number;
+      from?: string[];
+      to?: string[];
+      subject?: string[];
+      threadId?: string;
+    } = {}
+  ) {
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
         JOIN messages_fts fts ON m.rowid = fts.rowid
-        WHERE m.inbox_id = ? AND messages_fts MATCH ?
+        WHERE m.inbox_id = ? AND messages_fts MATCH ?${filters}
         ORDER BY rank
         LIMIT ?
       `)
-      .bind(inboxId, query, limit)
+      .bind(inboxId, query, ...bindings, limit)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -450,7 +658,7 @@ export class DatabaseService {
     const msg = this.mapMessage(row);
     // Extract preview from text (first 100 chars)
     const preview = msg.extractedText?.slice(0, 100) || msg.extractedText?.slice(0, 100);
-    const { bodyR2Key, attachments, extractedText, extractedHtml, ...rest } = msg;
+    const { bodyR2Key: _bodyR2Key, attachments: _attachments, extractedText: _extractedText, extractedHtml: _extractedHtml, ...rest } = msg;
     return {
       ...rest,
       preview,
@@ -599,6 +807,95 @@ export class DatabaseService {
     await this.db.prepare('DELETE FROM drafts WHERE id = ?').bind(id).run();
   }
 
+  // =============================================================================
+  // Saved searches
+  // =============================================================================
+
+  async createSavedSearch(data: {
+    id: string;
+    inboxId: string;
+    name: string;
+    params: import('../types').SavedSearchParams;
+  }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO saved_searches (id, inbox_id, name, params, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .bind(data.id, data.inboxId, data.name, JSON.stringify(data.params), now, now)
+      .run();
+
+    return this.getSavedSearch(data.id);
+  }
+
+  async getSavedSearch(id: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE id = ?')
+      .bind(id)
+      .first();
+
+    return result ? this.mapSavedSearch(result) : null;
+  }
+
+  async listSavedSearches(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE inbox_id = ? ORDER BY created_at DESC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapSavedSearch(r));
+  }
+
+  async deleteSavedSearch(id: string) {
+    await this.db.prepare('DELETE FROM saved_searches WHERE id = ?').bind(id).run();
+  }
+
+  private mapSavedSearch(row: Record<string, unknown>): import('../types').SavedSearch {
+    const search = toCamelCase(row) as Record<string, unknown>;
+    return {
+      id: search.id as string,
+      inboxId: search.inboxId as string,
+      name: search.name as string,
+      params: JSON.parse(String(search.params ?? '{}')),
+      createdAt: search.createdAt as number,
+      updatedAt: search.updatedAt as number,
+    };
+  }
+
+  // =============================================================================
+  // Scheduled messages
+  // =============================================================================
+
+  async getScheduledMessages() {
+    const now = Date.now();
+    const results = await this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE scheduled_for IS NOT NULL AND scheduled_for <= ? AND direction = 'outbound'`
+      )
+      .bind(now)
+      .all();
+
+    return results.results.map(r => this.mapMessage(r));
+  }
+
+  // Clears the schedule and marks the message as sent
+  async markMessageSent(id: string) {
+    const row = await this.db
+      .prepare('SELECT labels FROM messages WHERE id = ?')
+      .bind(id)
+      .first();
+
+    const labels: string[] = row ? JSON.parse(String((row as { labels: string }).labels)) : [];
+    const updated = Array.from(new Set(labels.filter(l => l !== 'scheduled').concat('sent')));
+
+    await this.db
+      .prepare('UPDATE messages SET scheduled_for = NULL, labels = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(updated), Date.now(), id)
+      .run();
+  }
+
   async getScheduledDrafts() {
     const now = Date.now();
     const results = await this.db
@@ -609,12 +906,52 @@ export class DatabaseService {
     return results.results.map(r => this.mapDraft(r));
   }
 
+  // =============================================================================
+  // Webhook deliveries (audit log)
+  // =============================================================================
+
+  async logWebhookDelivery(data: {
+    id: string;
+    webhookId: string;
+    eventType?: string;
+    success: boolean;
+    responseStatus?: number;
+    error?: string;
+  }) {
+    await this.db
+      .prepare(`
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, success, response_status, error, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .bind(
+        data.id,
+        data.webhookId,
+        data.eventType ?? null,
+        data.success ? 1 : 0,
+        data.responseStatus ?? null,
+        data.error ?? null,
+        Date.now()
+      )
+      .run();
+  }
+
+  async listWebhookDeliveries(webhookId: string, limit = 50) {
+    const results = await this.db
+      .prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(webhookId, limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r));
+  }
+
   private mapDraft(row: Record<string, unknown>): import('../types').Draft {
     const draft = toCamelCase(row) as Record<string, unknown>;
+    // "to_" has no letter after the underscore, so toCamelCase keeps it as-is
+    const to = draft.to ?? draft.to_;
     return {
       id: draft.id as string,
       inboxId: draft.inboxId as string,
-      to: draft.to ? JSON.parse(draft.to as string) : undefined,
+      to: to ? JSON.parse(to as string) : undefined,
       cc: draft.cc ? JSON.parse(draft.cc as string) : undefined,
       bcc: draft.bcc ? JSON.parse(draft.bcc as string) : undefined,
       subject: draft.subject as string | undefined,

@@ -106,6 +106,16 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 
 > **Note**: API keys are only shown once at creation. Store them securely!
 
+### Inbound email
+
+`POST /inbound` accepts a raw RFC 822 message. When the deployment sets
+`INBOUND_SIGNING_SECRET`, the request must include an `Mgent-Signature` header
+(`t=<timestamp>,v1=<hex>`, an HMAC-SHA256 of `<timestamp>.<raw body>`) and
+unsigned, tampered or expired signatures get a `401`. Without the secret the
+endpoint is open, so set it whenever `/inbound` is reachable from the internet.
+Cloudflare Email Routing deliveries through the worker's `email()` handler are
+already authenticated by Cloudflare and do not need a signature.
+
 ### Inboxes
 
 | Method | Path | Purpose |
@@ -115,6 +125,18 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `GET` | `/v0/inboxes/:id` | Get inbox details |
 | `PATCH` | `/v0/inboxes/:id` | Update inbox |
 | `DELETE` | `/v0/inboxes/:id` | Delete inbox |
+
+### Domains
+
+A non-default inbox domain must be registered and verified first.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/domains` | List domains |
+| `POST` | `/v0/domains` | Register a domain |
+| `GET` | `/v0/domains/:id` | Get domain details |
+| `PATCH` | `/v0/domains/:id` | Update status (`pending`, `verified`, `disabled`) |
+| `DELETE` | `/v0/domains/:id` | Delete a domain (409 while inboxes use it) |
 
 ### Messages
 
@@ -128,7 +150,36 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `POST` | `/v0/inboxes/:id/messages/:msgId/forward` | Forward message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId` | Get message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId` | Download an attachment |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId/url` | Pre-signed attachment URL (`expires_in`, default 3600s) |
+| `GET` | `/v0/inboxes/:id/messages/export` | Export the mailbox as JSONL |
+| `POST` | `/v0/inboxes/:id/messages/import` | Import a mailbox from JSONL |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
+
+`GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or
+comma-separated): `labels` (all must match), `from`, `to`, `subject`,
+`before`/`after` (ISO date or epoch ms), `thread_id`, and `q` to combine a
+full-text query with the filters.
+
+The export endpoint returns one message per line, oldest first. Import accepts
+that JSONL, keeps thread grouping and re-links replies, copies bodies and
+attachments that still exist in the bucket (rebuilding the raw body from the
+extracted text otherwise), and skips messages already imported, so importing
+the same file twice is idempotent.
+
+### Saved Searches
+
+Named filter sets stored per inbox. A saved search takes the same filters as
+the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
+`after`, `threadId`) and can be run again at any time.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/inboxes/:id/searches` | List saved searches |
+| `POST` | `/v0/inboxes/:id/searches` | Create a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id` | Get a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id/messages` | Run a saved search |
+| `DELETE` | `/v0/inboxes/:id/searches/:id` | Delete a saved search |
 
 ### Threads
 
@@ -154,6 +205,7 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `GET` | `/v0/webhooks` | List webhooks |
 | `POST` | `/v0/webhooks` | Register webhook |
 | `GET` | `/v0/webhooks/:id` | Get webhook |
+| `GET` | `/v0/webhooks/:id/deliveries` | Delivery log (audit + retry history) |
 | `PATCH` | `/v0/webhooks/:id` | Update webhook |
 | `DELETE` | `/v0/webhooks/:id` | Delete webhook |
 

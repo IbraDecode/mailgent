@@ -5,8 +5,8 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
-import { generateId } from '../lib/idempotency';
+import { hashApiKey, authMiddleware } from '../middleware/auth';
+import { generateId, parseDate } from '../lib/idempotency';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -14,27 +14,13 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
+// Protect every auth route except creating the first API key
+app.use('/*', async (c, next): Promise<Response | void> => {
+  if (c.req.method === 'POST' && c.req.path.endsWith('/auth/api-keys')) {
+    await next();
     return;
   }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  c.set('apiKey', keyRecord);
-  await next();
+  return authMiddleware()(c, next);
 });
 
 // =============================================================================
@@ -69,21 +55,44 @@ app.get('/api-keys', async (c) => {
 // Create API Key
 app.post('/api-keys', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const body = await c.req.json<{ name: string }>();
+  const body = await c.req.json<{ name: string; scopes?: string[]; expiresAt?: string | number }>();
   
   if (!body.name) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'name', message: 'Name is required' }] }, 400);
+  }
+
+  const VALID_SCOPES = ['*', 'read', 'write'];
+  if (body.scopes !== undefined) {
+    if (!Array.isArray(body.scopes) || body.scopes.length === 0 || !body.scopes.every(s => VALID_SCOPES.includes(s))) {
+      return c.json(
+        { name: 'ValidationError', errors: [{ field: 'scopes', message: `scopes must be a non-empty subset of ${VALID_SCOPES.join(', ')}` }] },
+        400
+      );
+    }
+  }
+
+  let expiresAt: number | undefined;
+  if (body.expiresAt !== undefined) {
+    expiresAt = typeof body.expiresAt === 'number' ? body.expiresAt : parseDate(body.expiresAt);
+    if (!expiresAt) {
+      return c.json({ name: 'ValidationError', errors: [{ field: 'expires_at', message: 'Invalid date format' }] }, 400);
+    }
   }
   
   const apiKeyValue = generateRandomApiKey();
   const keyHash = await hashApiKey(apiKeyValue);
   
-  const apiKey = await db.createApiKey(generateId('key'), body.name, keyHash);
+  const apiKey = await db.createApiKey(generateId('key'), body.name, keyHash, {
+    expiresAt,
+    scopes: body.scopes,
+  });
   
   return c.json({
     id: apiKey?.id,
     name: apiKey?.name,
     key: apiKeyValue,
+    scopes: apiKey?.scopes,
+    expires_at: apiKey?.expiresAt,
     created_at: apiKey?.createdAt,
   }, 201);
 });

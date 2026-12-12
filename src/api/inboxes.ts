@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateInboxRequest, UpdateInboxRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -14,36 +14,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-
-  if (!apiKey) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'API key required' });
-    return;
-  }
-
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Inboxes
@@ -78,8 +49,19 @@ app.post('/', async (c) => {
     return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   }
   
-  // Default domain (could be configurable)
-  const domain = body.domain || 'mailgent.local';
+  // Default domain (could be configurable). A non-default domain must be
+  // registered and verified first.
+  const domain = (body.domain || 'mailgent.local').toLowerCase();
+
+  if (domain !== 'mailgent.local') {
+    const registered = await db.getDomainByName(domain, c.get('identity')?.organizationId ?? 'default');
+    if (!registered || registered.status !== 'verified') {
+      return c.json(
+        { name: 'Error', message: `Domain ${domain} is not registered or not verified` },
+        400
+      );
+    }
+  }
   
   // Check if inbox already exists
   const existing = await db.getInboxByEmail(body.username, domain);

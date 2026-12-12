@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateWebhookRequest, UpdateWebhookRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { generateId, validateRequired } from '../lib/idempotency';
 import { generateWebhookSecret } from '../lib/signature';
 
@@ -15,27 +15,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Webhooks
@@ -66,6 +46,23 @@ app.get('/:id', async (c) => {
 });
 
 // =============================================================================
+// Webhook delivery log
+// GET /v0/webhooks/:id/deliveries
+// =============================================================================
+
+app.get('/:id/deliveries', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const webhook = await db.getWebhook(c.req.param('id'));
+
+  if (!webhook) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
+
+  const limit = Math.min(parseInt(c.req.query('limit') || '50', 10) || 50, 200);
+  const data = await db.listWebhookDeliveries(webhook.id, limit);
+
+  return c.json({ count: data.length, limit, data });
+});
+
+// =============================================================================
 // Create Webhook
 // POST /v0/webhooks
 // =============================================================================
@@ -74,7 +71,7 @@ app.post('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const body = await c.req.json<CreateWebhookRequest>();
   
-  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'event_types']);
+  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'eventTypes']);
   if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   
   try {
