@@ -5,6 +5,7 @@ import emailInboundHandler from '../../src/handlers/email-inbound';
 import { processQueueMessage } from '../../src/handlers/webhook-queue';
 import worker from '../../src/index';
 import { createTestEnv, type TestEnv } from '../helpers/env';
+import { signPayload } from '../../src/lib/signature';
 
 function inboundApp() {
   const app = new Hono<{ Bindings: TestEnv }>();
@@ -151,6 +152,79 @@ describe('Inbound email handler', () => {
 
     const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_2']);
     expect(Number(row.rows[0].consecutive_failures)).toBe(1);
+  });
+});
+
+describe('Inbound request authentication', () => {
+  function signedEnv(secret = 'inbound-secret'): TestEnv {
+    return { ...env, INBOUND_SIGNING_SECRET: secret } as TestEnv;
+  }
+
+  async function postSigned(target: TestEnv, raw: string, secret?: string) {
+    const headers: Record<string, string> = {};
+    if (secret !== undefined) {
+      headers['Mgent-Signature'] = await signPayload(raw, secret);
+    }
+    const res = await inboundApp().fetch(
+      new Request('http://localhost/inbound', { method: 'POST', body: raw, headers }),
+      target
+    );
+    return { status: res.status, body: await res.json<any>() };
+  }
+
+  it('accepts an unsigned request when no secret is configured', async () => {
+    const res = await postInbound(env, rawEmail());
+    expect(res.status).toBe(200);
+  });
+
+  it('rejects an unsigned request when a secret is configured', async () => {
+    const res = await postSigned(signedEnv(), rawEmail(), undefined);
+    expect(res.status).toBe(401);
+
+    const rows = await env.DB._client.execute('SELECT id FROM messages');
+    expect(rows.rows).toHaveLength(0);
+  });
+
+  it('rejects a request signed with the wrong secret', async () => {
+    const res = await postSigned(signedEnv(), rawEmail(), 'not-the-secret');
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects a signature made over different content (tampered body)', async () => {
+    const original = rawEmail();
+    const signature = await signPayload(original, 'inbound-secret');
+    const res = await inboundApp().fetch(
+      new Request('http://localhost/inbound', {
+        method: 'POST',
+        body: rawEmail({ Subject: 'Tampered' }),
+        headers: { 'Mgent-Signature': signature },
+      }),
+      signedEnv()
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects an expired signature', async () => {
+    const raw = rawEmail();
+    const stale = Math.floor(Date.now() / 1000) - 3600;
+    const res = await inboundApp().fetch(
+      new Request('http://localhost/inbound', {
+        method: 'POST',
+        body: raw,
+        headers: { 'Mgent-Signature': await signPayload(raw, 'inbound-secret', stale) },
+      }),
+      signedEnv()
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it('accepts a correctly signed request', async () => {
+    const res = await postSigned(signedEnv(), rawEmail(), 'inbound-secret');
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const rows = await env.DB._client.execute('SELECT id FROM messages');
+    expect(rows.rows).toHaveLength(1);
   });
 });
 

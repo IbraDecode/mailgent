@@ -106,6 +106,16 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 
 > **Note**: API keys are only shown once at creation. Store them securely!
 
+### Inbound email
+
+`POST /inbound` accepts a raw RFC 822 message. When the deployment sets
+`INBOUND_SIGNING_SECRET`, the request must include an `Mgent-Signature` header
+(`t=<timestamp>,v1=<hex>`, an HMAC-SHA256 of `<timestamp>.<raw body>`) and
+unsigned, tampered or expired signatures get a `401`. Without the secret the
+endpoint is open, so set it whenever `/inbound` is reachable from the internet.
+Cloudflare Email Routing deliveries through the worker's `email()` handler are
+already authenticated by Cloudflare and do not need a signature.
+
 ### Inboxes
 
 | Method | Path | Purpose |
@@ -140,6 +150,7 @@ A non-default inbox domain must be registered and verified first.
 | `POST` | `/v0/inboxes/:id/messages/:msgId/forward` | Forward message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId` | Get message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId` | Download an attachment |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
 
 `GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or
@@ -185,6 +196,7 @@ the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
 | `GET` | `/v0/webhooks` | List webhooks |
 | `POST` | `/v0/webhooks` | Register webhook |
 | `GET` | `/v0/webhooks/:id` | Get webhook |
+| `GET` | `/v0/webhooks/:id/deliveries` | Delivery log (audit + retry history) |
 | `PATCH` | `/v0/webhooks/:id` | Update webhook |
 | `DELETE` | `/v0/webhooks/:id` | Delete webhook |
 

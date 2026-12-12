@@ -10,12 +10,26 @@ import { createStorage } from '../services/storage';
 import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { generateId } from '../lib/idempotency';
+import { signPayload, verifySignature } from '../lib/signature';
 import { SystemLabels } from '../types';
 
 const MAX_FAILURES = 5;
 
+// HTTP inbound endpoint. When INBOUND_SIGNING_SECRET is configured the request
+// must carry a valid Mgent-Signature over its raw body; the Email Routing
+// email() handler calls processInboundEmail directly and is already
+// authenticated by Cloudflare.
 export default async function emailInboundHandler(c: Context<{ Bindings: Env }>) {
   const rawEmail = await c.req.text();
+
+  const secret = c.env.INBOUND_SIGNING_SECRET;
+  if (secret) {
+    const signature = c.req.header('Mgent-Signature');
+    if (!signature || !(await verifySignature(rawEmail, signature, secret))) {
+      return c.json({ name: 'Error', message: 'Invalid or missing Mgent-Signature' }, 401);
+    }
+  }
+
   const result = await processInboundEmail(rawEmail, c.env);
   return c.json(result.body, result.status as 200);
 }
@@ -269,27 +283,4 @@ async function dispatchWebhooks(
       }
     }
   }
-}
-
-async function signPayload(payload: string, secret: string): Promise<string> {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signatureInput = `${timestamp}.${payload}`;
-  
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(secret);
-  const messageData = encoder.encode(signatureInput);
-  
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  
-  const signature = await crypto.subtle.sign('HMAC', cryptoKey, messageData);
-  const signatureArray = Array.from(new Uint8Array(signature));
-  const signatureHex = signatureArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  
-  return `t=${timestamp},v1=${signatureHex}`;
 }

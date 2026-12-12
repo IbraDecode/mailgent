@@ -21,7 +21,11 @@ dikerjakan sendiri-sendiri.
 - [x] Organisasi/tenant di atas API key (tabel organizations, key punya organization_id, domain & inbox terisolasi per organisasi).
 - [x] Rate limiting per API key (fixed window di D1, `RATE_LIMIT_PER_MINUTE`).
 - [x] Expiry & scope API key (`*`, `read`, `write`); rotasi = buat key baru lalu hapus yang lama.
-- Autentikasi request inbound (verifikasi signature provider).
+- [x] Autentikasi request inbound (verifikasi signature provider): `POST /inbound`
+  mewajibkan header `Mgent-Signature` (`t=<ts>,v1=<hex>`, HMAC-SHA256 atas
+  `<ts>.<body>`) bila `INBOUND_SIGNING_SECRET` di-set; signature kedaluwarsa
+  (toleransi 5 menit) ditolak. Jalur `email()` Cloudflare Email Routing sudah
+  terautentikasi oleh Cloudflare sehingga tidak memerlukan signature.
 
 ## Fitur produk
 

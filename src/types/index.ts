@@ -10,6 +10,9 @@ export interface Env {
   SEND_EMAIL?: SendEmail;
   // Optional: requests per minute per API key (default 120)
   RATE_LIMIT_PER_MINUTE?: string;
+  // Optional: when set, POST /inbound requires a valid Mgent-Signature
+  // (HMAC-SHA256 over "<timestamp>.<body>") made with this secret.
+  INBOUND_SIGNING_SECRET?: string;
   // S3-compatible object storage
   S3_ENDPOINT: string;
   S3_BUCKET: string;
