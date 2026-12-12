@@ -32,7 +32,9 @@ dikerjakan sendiri-sendiri.
 - [x] Pencarian tersimpan & filter lanjutan (label, tanggal, thread): filter
   `labels`/`from`/`to`/`subject`/`before`/`after`/`thread_id` dan `q` pada list
   pesan, plus saved search per inbox (`/v0/inboxes/:id/searches`).
-- Lampiran penuh: penyimpanan ke bucket, download via signed URL.
+- [x] Lampiran penuh: isi lampiran inbound dan outbound disimpan ke bucket dengan
+  metadata asli (nama, tipe, ukuran), bisa diunduh langsung atau lewat signed URL
+  (`/v0/inboxes/:id/messages/:msgId/attachments/:attId/url`).
 - Scheduled send: worker cron memproses `scheduled_for`.
 - Webhook: retry dengan backoff, event delivery log, signing yang konsisten
   (`src/lib/signature.ts` vs salinan lokal di `email-inbound.ts`).

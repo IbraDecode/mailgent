@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Hono } from 'hono';
-import type { Env, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
+import type { Attachment, Env, SendAttachment, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { createStorage } from '../services/storage';
 import { sendOutboundEmail } from '../services/outbound';
@@ -11,6 +11,7 @@ import { EmailService } from '../services/email';
 import { reconstructReply } from '../services/quote';
 import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
+import { base64ToBytes, sanitizeAttachmentFilename } from '../lib/attachments';
 import { filtersFromQuery } from '../lib/filters';
 import { SystemLabels } from '../types';
 
@@ -206,8 +207,10 @@ app.post('/:inboxId/messages/send', async (c) => {
   const labels = scheduledFor
     ? [SystemLabels.SCHEDULED]
     : body.labels || [SystemLabels.SENT];
+  const messageDbId = generateId('msg');
+  const storedAttachments = await storeAttachments(storage, messageDbId, body.attachments);
   const message = await db.createMessage({
-    id: generateId('msg'),
+    id: messageDbId,
     threadId,
     inboxId,
     messageId,
@@ -215,6 +218,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     to,
     subject: body.subject,
     bodyR2Key,
+    attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
     extractedText: body.text,
     extractedHtml: body.html,
     labels,
@@ -442,5 +446,62 @@ app.get('/:inboxId/messages/:messageId/attachments/:attachmentId', async (c) => 
     'Content-Length': String(object.body.byteLength),
   });
 });
+
+// =============================================================================
+// Get Attachment Signed URL
+// GET /v0/inboxes/:id/messages/:messageId/attachments/:attachmentId/url
+// =============================================================================
+
+app.get('/:inboxId/messages/:messageId/attachments/:attachmentId/url', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const storage = createStorage(c.env);
+  const { inboxId, messageId, attachmentId } = c.req.param();
+
+  const message = await db.getMessage(messageId);
+  if (!message || message.inboxId !== inboxId) {
+    return c.json({ name: 'Error', message: 'Not found' }, 404);
+  }
+
+  const attachment = message.attachments?.find(a => a.id === attachmentId);
+  if (!attachment) return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
+
+  // 1 minute to 24 hours, defaulting to 1 hour
+  const requested = parseInt(c.req.query('expires_in') || '3600', 10);
+  const expiresIn = Math.min(Math.max(Number.isFinite(requested) ? requested : 3600, 60), 86400);
+  const key = `attachments/${messageId}/${attachmentId}/${attachment.filename}`;
+  const url = await storage.generateSignedUrl(key, expiresIn);
+
+  return c.json({ url, expires_in: expiresIn, expires_at: Date.now() + expiresIn * 1000 });
+});
+
+// Store outbound attachment contents in the bucket and return their metadata
+async function storeAttachments(
+  storage: ReturnType<typeof createStorage>,
+  messageId: string,
+  attachments?: SendAttachment[]
+): Promise<Attachment[]> {
+  if (!attachments || attachments.length === 0) return [];
+
+  const stored: Attachment[] = [];
+  for (const attachment of attachments) {
+    if (!attachment.filename || !attachment.content) continue;
+
+    const filename = sanitizeAttachmentFilename(attachment.filename);
+    const contentType = attachment.contentType || 'application/octet-stream';
+    const data = base64ToBytes(attachment.content);
+    const id = generateId('att');
+
+    await storage.putAttachment(messageId, id, filename, data.buffer as ArrayBuffer, contentType);
+    stored.push({
+      id,
+      filename,
+      contentType,
+      size: data.byteLength,
+      inline: attachment.contentDisposition === 'inline',
+      ...(attachment.contentId ? { contentId: attachment.contentId } : {}),
+    });
+  }
+  return stored;
+}
 
 export default app;

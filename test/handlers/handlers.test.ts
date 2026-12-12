@@ -122,6 +122,49 @@ describe('Inbound email handler', () => {
     expect(extracted).toContain('> Hello from the sender');
   });
 
+  it('stores inbound attachment bodies in the bucket with their metadata', async () => {
+    const pdf = Buffer.from('%PDF-1.4\n').toString('base64');
+    const raw = [
+      'From: Sender <sender@example.org>',
+      'To: agent@example.com',
+      'Subject: With attachment',
+      'Message-ID: <att@example.org>',
+      'Content-Type: multipart/mixed; boundary="mix"',
+      '',
+      '--mix',
+      'Content-Type: text/plain',
+      '',
+      'See attached',
+      '--mix',
+      'Content-Type: application/pdf; name="doc.pdf"',
+      'Content-Disposition: attachment; filename="doc.pdf"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      pdf,
+      '--mix--',
+      '',
+    ].join('\r\n');
+
+    const res = await postInbound(env, raw);
+    expect(res.status).toBe(200);
+
+    const row = await env.DB._client.execute('SELECT id, attachments FROM messages');
+    const messageId = String(row.rows[0].id);
+    const attachments = JSON.parse(String(row.rows[0].attachments));
+    expect(attachments).toHaveLength(1);
+    expect(attachments[0]).toMatchObject({
+      filename: 'doc.pdf',
+      contentType: 'application/pdf',
+      size: 9,
+    });
+
+    const stored = env.STORAGE.objects.get(
+      `attachments/${messageId}/${attachments[0].id}/doc.pdf`
+    );
+    expect(stored?.contentType).toBe('application/pdf');
+    expect(stored?.body).toBe('%PDF-1.4\n');
+  });
+
   it('dispatches a webhook for a received message', async () => {
     await env.DB._client.execute({
       sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)

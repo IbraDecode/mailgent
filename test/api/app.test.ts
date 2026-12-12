@@ -244,6 +244,74 @@ describe('Messages API', () => {
     expect(await res.text()).toBe('file body');
   });
 
+  it('stores sent attachments and returns a signed download URL', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({
+        to: ['user@example.org'],
+        subject: 'With file',
+        text: 'attached',
+        attachments: [
+          {
+            filename: 'notes.txt',
+            contentType: 'text/plain',
+            content: Buffer.from('file body').toString('base64'),
+          },
+        ],
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+    // The raw body and the attachment are both in storage
+    expect(env.STORAGE.objects.size).toBe(2);
+
+    const got = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}`, { headers });
+    expect(got.body.attachments).toHaveLength(1);
+    const attachment = got.body.attachments[0];
+    expect(attachment).toMatchObject({ filename: 'notes.txt', contentType: 'text/plain', size: 9 });
+
+    const signed = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/attachments/${attachment.id}/url`,
+      { headers }
+    );
+    expect(signed.status).toBe(200);
+    expect(signed.body.url).toBe(
+      `https://signed.test/attachments/${sent.body.message_id}/${attachment.id}/notes.txt?X-Amz-Expires=3600`
+    );
+    expect(signed.body.expires_in).toBe(3600);
+
+    const clamped = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/attachments/${attachment.id}/url?expires_in=999999`,
+      { headers }
+    );
+    expect(clamped.body.expires_in).toBe(86400);
+
+    const direct = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/attachments/${attachment.id}`,
+      { headers }
+    );
+    expect(direct.status).toBe(200);
+    expect(direct.body).toBe('file body');
+  });
+
+  it('returns 404 for a signed URL of an unknown attachment', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'No file', text: 'x' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    const res = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/attachments/att_missing/url`,
+      { headers }
+    );
+    expect(res.status).toBe(404);
+  });
+
   it('exports the mailbox as JSONL', async () => {
     const inbox = await createInbox();
     for (const subject of ['first', 'second']) {

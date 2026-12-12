@@ -72,7 +72,8 @@ export function createMemoryStorage() {
       const object = objects.get(key);
       return object ? { body: Buffer.from(object.body), contentType: object.contentType } : null;
     },
-    generateSignedUrl: async (key: string) => key,
+    generateSignedUrl: async (key: string, expiresIn = 3600) =>
+      `https://signed.test/${key}?X-Amz-Expires=${expiresIn}`,
   };
 }
 

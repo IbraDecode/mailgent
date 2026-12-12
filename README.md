@@ -151,6 +151,7 @@ A non-default inbox domain must be registered and verified first.
 | `GET` | `/v0/inboxes/:id/messages/:msgId` | Get message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId` | Download an attachment |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId/url` | Pre-signed attachment URL (`expires_in`, default 3600s) |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
 
 `GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or

@@ -4,10 +4,11 @@
 // ============================================================================
 
 import { Context } from 'hono';
-import type { Env, WebhookPayload } from '../types';
+import type { Attachment, Env, WebhookPayload } from '../types';
 import { DatabaseService } from '../services/db';
 import { createStorage } from '../services/storage';
 import { EmailService } from '../services/email';
+import { parseRawEmail } from '../services/mime';
 import { reconstructReply } from '../services/quote';
 import { generateId } from '../lib/idempotency';
 import { signPayload, verifySignature } from '../lib/signature';
@@ -48,7 +49,8 @@ export async function processInboundEmail(
       return { status: 400, body: { error: 'No email content provided' } };
     }
     
-    const headers = parseHeaders(rawEmail);
+    const parsed = parseRawEmail(rawEmail);
+    const headers = parsed.headers;
     
     const from = headers['from'];
     const to = headers['to'];
@@ -78,7 +80,7 @@ export async function processInboundEmail(
       return { status: 404, body: { error: 'Inbox not found' } };
     }
     
-    const { text, html, attachments } = parseEmailBody(rawEmail);
+    const { text, html, attachments } = parsed;
     
     let threadId: string;
     
@@ -127,8 +129,29 @@ export async function processInboundEmail(
     
     const labels = [SystemLabels.RECEIVED];
     
+    // Persist attachment bodies to the bucket before recording the message
+    const messageDbId = generateId('msg');
+    const storedAttachments: Attachment[] = [];
+    for (const attachment of attachments) {
+      await storage.putAttachment(
+        messageDbId,
+        attachment.id,
+        attachment.filename,
+        attachment.data.buffer as ArrayBuffer,
+        attachment.contentType
+      );
+      storedAttachments.push({
+        id: attachment.id,
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        size: attachment.data.byteLength,
+        inline: attachment.inline,
+        ...(attachment.contentId ? { contentId: attachment.contentId } : {}),
+      });
+    }
+    
     const message = await db.createMessage({
-      id: generateId('msg'),
+      id: messageDbId,
       threadId,
       inboxId: inbox.id,
       messageId,
@@ -137,7 +160,7 @@ export async function processInboundEmail(
       to: [toParsed.email],
       subject: subject || '(no subject)',
       bodyR2Key,
-      attachments,
+      attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
       extractedText,
       extractedHtml,
       references,
@@ -158,92 +181,6 @@ export async function processInboundEmail(
     console.error('Error processing inbound email:', error);
     return { status: 500, body: { error: 'Internal server error' } };
   }
-}
-
-function parseHeaders(rawEmail: string): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const lines = rawEmail.split(/\r?\n/);
-  
-  let currentKey = '';
-  let currentValue = '';
-  
-  for (const line of lines) {
-    if (line.trim() === '') break;
-    
-    if (/^[ \t]/.test(line)) {
-      currentValue += ' ' + line.trim();
-      continue;
-    }
-    
-    if (currentKey) {
-      headers[currentKey.toLowerCase()] = currentValue.trim();
-    }
-    
-    const colonIndex = line.indexOf(':');
-    if (colonIndex > 0) {
-      currentKey = line.slice(0, colonIndex).trim();
-      currentValue = line.slice(colonIndex + 1).trim();
-    }
-  }
-  
-  if (currentKey) {
-    headers[currentKey.toLowerCase()] = currentValue.trim();
-  }
-  
-  return headers;
-}
-
-function parseEmailBody(rawEmail: string): {
-  text: string | undefined;
-  html: string | undefined;
-  attachments: import('../types').Attachment[];
-} {
-  const lines = rawEmail.split(/\r?\n/);
-  let bodyStartIndex = 0;
-  
-  const textParts: string[] = [];
-  const htmlParts: string[] = [];
-  const attachments: import('../types').Attachment[] = [];
-  
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim() === '') {
-      bodyStartIndex = i + 1;
-      break;
-    }
-  }
-  
-  const body = lines.slice(bodyStartIndex).join('\n');
-  const headers = parseHeaders(rawEmail);
-  const contentType = headers['content-type'] || '';
-  
-  if (contentType.includes('text/plain')) {
-    textParts.push(body);
-  } else if (contentType.includes('text/html')) {
-    htmlParts.push(body);
-  } else if (contentType.includes('multipart')) {
-    const textMatch = body.match(/Content-Type: text\/plain[\s\S]*?\n\n([\s\S]*?)(?=--\w+--|$)/i);
-    const htmlMatch = body.match(/Content-Type: text\/html[\s\S]*?\n\n([\s\S]*?)(?=--\w+--|$)/i);
-    
-    if (textMatch) textParts.push(textMatch[1].trim());
-    if (htmlMatch) htmlParts.push(htmlMatch[1].trim());
-    
-    const attachmentMatches = body.matchAll(/Content-Disposition: attachment; filename="([^"]*)"[\s\S]*?Content-Type: ([^\n]*)/gi);
-    for (const match of attachmentMatches) {
-      attachments.push({
-        id: generateId('att'),
-        filename: match[1],
-        contentType: match[2].trim(),
-        size: 0,
-        inline: false,
-      });
-    }
-  }
-  
-  return {
-    text: textParts[0] || undefined,
-    html: htmlParts[0] || undefined,
-    attachments,
-  };
 }
 
 async function dispatchWebhooks(
