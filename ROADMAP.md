@@ -40,8 +40,8 @@ dikerjakan sendiri-sendiri.
 
 ## Kualitas
 
-- Test untuk `src/middleware/auth.ts` dan jalur S3 `StorageService`
-  (saat ini ~31% dan ~42%).
+- [x] Test untuk `src/middleware/auth.ts` dan jalur S3 `StorageService`
+  (sekarang 98% dan 100% baris).
 - Coverage ambang minimum di CI (mis. 70%).
 - `npm audit` di CI; perbarui dependensi yang rentan.
 - E2E dengan `wrangler dev` di CI (miniflare) selain unit test.

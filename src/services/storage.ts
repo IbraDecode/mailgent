@@ -12,12 +12,31 @@ export interface S3StorageConfig {
   bucket: string;
 }
 
-// Minimal shape shared by the S3 object listing responses
+// Minimal shape of an S3 ListObjectsV2 response. S3 answers with XML; only the
+// fields the storage service needs are extracted.
 interface S3ListResponse {
-  ListBucketResult?: {
-    Contents?: Array<{ Key: string }>;
-    IsTruncated?: string | boolean;
-    NextContinuationToken?: string;
+  keys: string[];
+  isTruncated: boolean;
+  nextContinuationToken?: string;
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function parseListResponse(xml: string): S3ListResponse {
+  const keys = Array.from(xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g), m => decodeXmlEntities(m[1]));
+  const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+  const token = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/);
+  return {
+    keys,
+    isTruncated: truncated,
+    nextContinuationToken: token ? decodeXmlEntities(token[1]) : undefined,
   };
 }
 
@@ -82,13 +101,9 @@ export class StorageService {
       if (!res.ok) {
         throw new Error(`Storage LIST failed (${res.status}): ${await res.text()}`);
       }
-      const data = (await res.json()) as S3ListResponse;
-      const result = data.ListBucketResult;
-      for (const item of result?.Contents ?? []) keys.push(item.Key);
-      token =
-        result?.IsTruncated === 'true' || result?.IsTruncated === true
-          ? result.NextContinuationToken
-          : undefined;
+      const data = parseListResponse(await res.text());
+      keys.push(...data.keys);
+      token = data.isTruncated ? data.nextContinuationToken : undefined;
     } while (token);
     return keys;
   }
