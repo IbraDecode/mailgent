@@ -18,6 +18,7 @@ import authRoute from './api/auth';
 // Handlers
 import emailInboundHandler, { processInboundEmail } from './handlers/email-inbound';
 import { processScheduled } from './handlers/scheduled';
+import { rateLimitMiddleware } from './middleware/rate-limit';
 import webhookQueueHandler, { processQueueMessage } from './handlers/webhook-queue';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -53,6 +54,9 @@ app.get('/health', (c) => c.json({ status: 'ok', version: '0.1.0' }));
 
 // Mount route modules
 const v0 = new Hono<{ Bindings: Env }>();
+
+// Per-key rate limiting for the whole API
+v0.use('*', rateLimitMiddleware);
 
 // Auth routes (no inbox prefix)
 v0.route('/auth', authRoute);

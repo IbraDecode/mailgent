@@ -8,6 +8,8 @@ export interface Env {
   WEBHOOK_QUEUE: Queue;
   // Optional: Cloudflare Email Routing send binding for outbound delivery
   SEND_EMAIL?: SendEmail;
+  // Optional: requests per minute per API key (default 120)
+  RATE_LIMIT_PER_MINUTE?: string;
   // S3-compatible object storage
   S3_ENDPOINT: string;
   S3_BUCKET: string;

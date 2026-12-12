@@ -18,7 +18,7 @@ dikerjakan sendiri-sendiri.
 ## Multi-tenancy & keamanan
 
 - Organisasi/tenant di atas API key (saat ini semua key satu scope).
-- Rate limiting per API key (middleware berbasis Durable Object atau KV).
+- [x] Rate limiting per API key (fixed window di D1, `RATE_LIMIT_PER_MINUTE`).
 - Rotasi & expiry API key, scope per key (read-only, admin).
 - Autentikasi request inbound (verifikasi signature provider).
 
