@@ -97,14 +97,14 @@ export async function createTestEnv() {
 export type TestEnv = Awaited<ReturnType<typeof createTestEnv>>;
 
 // Create an API key directly in the database and return its plaintext value
-export async function seedApiKey(env: TestEnv, name = 'test-key') {
+export async function seedApiKey(env: TestEnv, name = 'test-key', organizationId = 'default') {
   const { hashApiKey } = await import('../../src/middleware/auth');
   const { generateId } = await import('../../src/lib/idempotency');
   const key = `mg_test_${Math.random().toString(16).slice(2)}`;
   const id = generateId('key');
   await env.DB._client.execute({
-    sql: 'INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)',
-    args: [id, name, await hashApiKey(key), Date.now()],
+    sql: 'INSERT INTO api_keys (id, name, key_hash, organization_id, created_at) VALUES (?, ?, ?, ?, ?)',
+    args: [id, name, await hashApiKey(key), organizationId, Date.now()],
   });
   return { id, key };
 }

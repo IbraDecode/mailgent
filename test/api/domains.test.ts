@@ -143,6 +143,48 @@ describe('Domain verification', () => {
   });
 });
 
+describe('Multi-tenancy', () => {
+  it('isolates domains between organizations', async () => {
+    const orgA = await seedApiKey(env, 'key-a', 'org_a');
+    const orgB = await seedApiKey(env, 'key-b', 'org_b');
+
+    const created = await request('/v0/domains', {
+      method: 'POST',
+      headers: { ...authHeader(orgA.key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'tenant-a.com' }),
+    });
+    expect(created.status).toBe(201);
+
+    // Org A sees it, org B does not
+    const listA = await request('/v0/domains', { headers: authHeader(orgA.key) });
+    expect(listA.body.count).toBe(1);
+
+    const listB = await request('/v0/domains', { headers: authHeader(orgB.key) });
+    expect(listB.body.count).toBe(0);
+
+    // Org B cannot create an inbox on org A's domain
+    const inbox = await request('/v0/inboxes', {
+      method: 'POST',
+      headers: { ...authHeader(orgB.key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'x', domain: 'tenant-a.com' }),
+    });
+    expect(inbox.status).toBe(400);
+
+    // ...but org A can, after verifying it
+    await request(`/v0/domains/${created.body.id}`, {
+      method: 'PATCH',
+      headers: { ...authHeader(orgA.key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'verified' }),
+    });
+    const inboxA = await request('/v0/inboxes', {
+      method: 'POST',
+      headers: { ...authHeader(orgA.key), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'x', domain: 'tenant-a.com' }),
+    });
+    expect(inboxA.status).toBe(201);
+  });
+});
+
 describe('Inboxes with domains', () => {
   it('rejects an inbox on an unregistered domain', async () => {
     const res = await post('/v0/inboxes', { username: 'a', domain: 'unknown.com' });

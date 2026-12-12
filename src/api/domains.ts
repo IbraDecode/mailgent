@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateDomainRequest, UpdateDomainRequest, DomainStatus } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 import { domainDnsRecords, checkDomainDns } from '../services/dns';
 
@@ -19,26 +19,7 @@ const STATUSES: DomainStatus[] = ['pending', 'verified', 'disabled'];
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<Response | void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    return c.json({ name: 'Error', message: 'Authorization header required' }, 401);
-  }
-
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  if (!apiKey) {
-    return c.json({ name: 'Error', message: 'API key required' }, 401);
-  }
-
-  const db = new DatabaseService(c.env.DB);
-  const keyRecord = await db.getApiKeyByHash(await hashApiKey(apiKey));
-  if (!keyRecord) {
-    return c.json({ name: 'Error', message: 'Invalid API key' }, 401);
-  }
-
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Domains
@@ -47,8 +28,9 @@ app.use('/*', async (c, next): Promise<Response | void> => {
 
 app.get('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
+  const org = c.get('identity')?.organizationId ?? 'default';
   const { limit, ascending } = parsePagination(c);
-  const data = await db.listDomains(limit, ascending);
+  const data = await db.listDomains(limit, ascending, org);
 
   return c.json({ count: data.length, limit, data });
 });
@@ -75,11 +57,15 @@ app.post('/', async (c) => {
     );
   }
 
-  if (await db.getDomainByName(name)) {
+  if (await db.getDomainByName(name, c.get('identity')?.organizationId ?? 'default')) {
     return c.json({ name: 'Error', message: 'Domain already exists' }, 400);
   }
 
-  const domain = await db.createDomain({ id: generateId('dom'), name });
+  const domain = await db.createDomain({
+    id: generateId('dom'),
+    name,
+    organizationId: c.get('identity')?.organizationId ?? 'default',
+  });
   return c.json(domain, 201);
 });
 

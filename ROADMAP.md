@@ -18,7 +18,7 @@ dikerjakan sendiri-sendiri.
 
 ## Multi-tenancy & keamanan
 
-- Organisasi/tenant di atas API key (saat ini semua key satu scope).
+- [x] Organisasi/tenant di atas API key (tabel organizations, key punya organization_id, domain & inbox terisolasi per organisasi).
 - [x] Rate limiting per API key (fixed window di D1, `RATE_LIMIT_PER_MINUTE`).
 - [x] Expiry & scope API key (`*`, `read`, `write`); rotasi = buat key baru lalu hapus yang lama.
 - Autentikasi request inbound (verifikasi signature provider).

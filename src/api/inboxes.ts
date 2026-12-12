@@ -54,7 +54,7 @@ app.post('/', async (c) => {
   const domain = (body.domain || 'mailgent.local').toLowerCase();
 
   if (domain !== 'mailgent.local') {
-    const registered = await db.getDomainByName(domain);
+    const registered = await db.getDomainByName(domain, c.get('identity')?.organizationId ?? 'default');
     if (!registered || registered.status !== 'verified') {
       return c.json(
         { name: 'Error', message: `Domain ${domain} is not registered or not verified` },

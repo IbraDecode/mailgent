@@ -51,19 +51,20 @@ export class DatabaseService {
     id: string,
     name: string,
     keyHash: string,
-    options: { expiresAt?: number; scopes?: string[] } = {}
+    options: { expiresAt?: number; scopes?: string[]; organizationId?: string } = {}
   ) {
     const now = Date.now();
     const scopes = options.scopes ?? ['*'];
+    const organizationId = options.organizationId ?? 'default';
     await this.db
       .prepare(`
-        INSERT INTO api_keys (id, name, key_hash, expires_at, scopes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO api_keys (id, name, key_hash, expires_at, scopes, organization_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .bind(id, name, keyHash, options.expiresAt ?? null, JSON.stringify(scopes), now)
+      .bind(id, name, keyHash, options.expiresAt ?? null, JSON.stringify(scopes), organizationId, now)
       .run();
 
-    return { id, name, keyHash, scopes, expiresAt: options.expiresAt, createdAt: now };
+    return { id, name, keyHash, scopes, expiresAt: options.expiresAt, organizationId, createdAt: now };
   }
 
   async updateApiKeyLastUsed(id: string) {
@@ -202,14 +203,14 @@ export class DatabaseService {
   // Domains
   // =============================================================================
 
-  async createDomain(data: { id: string; name: string; dkimPublicKey?: string }) {
+  async createDomain(data: { id: string; name: string; organizationId?: string; dkimPublicKey?: string }) {
     const now = Date.now();
     await this.db
       .prepare(`
-        INSERT INTO domains (id, name, status, dkim_public_key, verification_token, created_at, updated_at)
-        VALUES (?, ?, 'pending', ?, ?, ?, ?)
+        INSERT INTO domains (id, name, status, dkim_public_key, verification_token, organization_id, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
       `)
-      .bind(data.id, data.name, data.dkimPublicKey || null, generateVerificationToken(), now, now)
+      .bind(data.id, data.name, data.dkimPublicKey || null, generateVerificationToken(), data.organizationId ?? 'default', now, now)
       .run();
 
     return this.getDomain(data.id);
@@ -224,20 +225,20 @@ export class DatabaseService {
     return result ? (toCamelCase(result) as import('../types').Domain) : null;
   }
 
-  async getDomainByName(name: string) {
+  async getDomainByName(name: string, organizationId = 'default') {
     const result = await this.db
-      .prepare('SELECT * FROM domains WHERE name = ?')
-      .bind(name)
+      .prepare('SELECT * FROM domains WHERE name = ? AND organization_id = ?')
+      .bind(name, organizationId)
       .first();
 
     return result ? (toCamelCase(result) as import('../types').Domain) : null;
   }
 
-  async listDomains(limit = 20, ascending = false) {
+  async listDomains(limit = 20, ascending = false, organizationId = 'default') {
     const order = ascending ? 'ASC' : 'DESC';
     const results = await this.db
-      .prepare(`SELECT * FROM domains ORDER BY created_at ${order} LIMIT ?`)
-      .bind(limit)
+      .prepare(`SELECT * FROM domains WHERE organization_id = ? ORDER BY created_at ${order} LIMIT ?`)
+      .bind(organizationId, limit)
       .all();
 
     return results.results.map(r => toCamelCase(r) as import('../types').Domain);
