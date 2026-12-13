@@ -2,7 +2,9 @@
 // Outbound Email - delivery through the Cloudflare send_email binding
 // ============================================================================
 
+import { EmailMessage } from 'cloudflare:email';
 import type { Env } from '../types';
+import { signDkim } from './dkim';
 
 export interface OutboundEmail {
   from: string;
@@ -10,11 +12,36 @@ export interface OutboundEmail {
   subject: string;
   text?: string;
   html?: string;
+  // Full RFC 5322 message. When the deployment has its own DKIM key this is
+  // signed and sent as-is through the raw EmailMessage form.
+  raw?: string;
 }
 
 export interface OutboundResult {
   delivered: boolean;
   reason?: string;
+}
+
+function domainOf(address: string): string {
+  const at = address.lastIndexOf('@');
+  return at > -1 ? address.slice(at + 1).toLowerCase() : '';
+}
+
+// Signs the raw message with the deployment's DKIM key. Returns undefined when
+// signing is not possible, so delivery falls back to Cloudflare's own DKIM.
+async function signRaw(env: Env, email: OutboundEmail): Promise<string | undefined> {
+  if (!env.DKIM_PRIVATE_KEY || !email.raw) return undefined;
+
+  try {
+    return await signDkim(email.raw, {
+      domain: domainOf(email.from),
+      selector: env.DKIM_SELECTOR || 'mailgent',
+      privateKey: env.DKIM_PRIVATE_KEY,
+    });
+  } catch (error) {
+    console.error('DKIM signing failed, falling back to Cloudflare DKIM:', error);
+    return undefined;
+  }
 }
 
 // Sends through the send_email binding when it is configured; otherwise the
@@ -29,6 +56,12 @@ export async function sendOutboundEmail(
   }
 
   try {
+    const signed = await signRaw(env, email);
+    if (signed) {
+      await binding.send(new EmailMessage(email.from, email.to.join(', '), signed));
+      return { delivered: true };
+    }
+
     await binding.send({
       from: email.from,
       to: email.to,

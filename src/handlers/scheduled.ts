@@ -7,6 +7,7 @@ import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
 import { sendDraft } from '../services/sender';
 import { sendOutboundEmail } from '../services/outbound';
+import { createStorage } from '../services/storage';
 
 export interface ScheduledResult {
   messages: number;
@@ -53,18 +54,25 @@ async function deliver(
 
 export async function processScheduled(env: Env): Promise<ScheduledResult> {
   const db = new DatabaseService(env.DB);
+  const storage = createStorage(env);
   const result: ScheduledResult = { messages: 0, drafts: 0, failed: 0 };
 
   for (const message of await db.getScheduledMessages()) {
     const outcome = await deliver(db, message.id, 'message', async () => {
       const inbox = await db.getInbox(message.inboxId);
       if (!inbox) return false;
+      // The raw MIME is only needed to sign with the deployment's own DKIM key
+      let raw: string | undefined;
+      if (env.DKIM_PRIVATE_KEY) {
+        raw = (await storage.getMessageBody(message.bodyR2Key)) ?? undefined;
+      }
       const delivery = await sendOutboundEmail(env, {
         from: inbox.email,
         to: message.to,
         subject: message.subject,
         text: message.extractedText,
         html: message.extractedHtml,
+        raw,
       });
       // Without a send_email binding the message is only stored, the same as
       // an immediate send (the API reports delivered=false for those too).

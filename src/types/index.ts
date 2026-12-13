@@ -13,6 +13,10 @@ export interface Env {
   // Optional: when set, POST /inbound requires a valid Mgent-Signature
   // (HMAC-SHA256 over "<timestamp>.<body>") made with this secret.
   INBOUND_SIGNING_SECRET?: string;
+  // Optional: own DKIM signing key (PKCS#8 PEM) and DNS selector. When set,
+  // raw outbound messages are signed and sent through the raw EmailMessage.
+  DKIM_PRIVATE_KEY?: string;
+  DKIM_SELECTOR?: string;
   // S3-compatible object storage
   S3_ENDPOINT: string;
   S3_BUCKET: string;
@@ -75,6 +79,8 @@ export interface CreateDomainRequest {
 
 export interface UpdateDomainRequest {
   status?: DomainStatus;
+  // Base64 SubjectPublicKeyInfo for the deployment's own DKIM key
+  dkimPublicKey?: string;
 }
 
 export interface CreateInboxRequest {

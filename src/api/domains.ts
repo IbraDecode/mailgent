@@ -110,7 +110,30 @@ app.patch('/:id', async (c) => {
     );
   }
 
-  const domain = await db.updateDomain(id, { status: body.status });
+  let dkimPublicKey: string | undefined;
+  if (body.dkimPublicKey !== undefined) {
+    if (typeof body.dkimPublicKey !== 'string') {
+      return c.json(
+        {
+          name: 'ValidationError',
+          errors: [{ field: 'dkimPublicKey', message: 'dkimPublicKey must be base64' }],
+        },
+        400
+      );
+    }
+    dkimPublicKey = body.dkimPublicKey.trim();
+    if (dkimPublicKey && !/^[A-Za-z0-9+/]+={0,2}$/.test(dkimPublicKey)) {
+      return c.json(
+        {
+          name: 'ValidationError',
+          errors: [{ field: 'dkimPublicKey', message: 'dkimPublicKey must be base64' }],
+        },
+        400
+      );
+    }
+  }
+
+  const domain = await db.updateDomain(id, { status: body.status, dkimPublicKey });
   return c.json(domain);
 });
 
@@ -162,7 +185,7 @@ app.get('/:id/dns', async (c) => {
   return c.json({
     domain: domain.name,
     status: domain.status,
-    records: domainDnsRecords(domain),
+    records: domainDnsRecords(domain, c.env.DKIM_SELECTOR || 'mailgent'),
     notes: [
       'MX records (route1/2/3.mx.cloudflare.net) and SPF are created automatically when Cloudflare Email Routing is enabled.',
       'Catch-all Email Routing rules should point at the mailgent worker.',

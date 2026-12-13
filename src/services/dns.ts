@@ -25,9 +25,10 @@ export interface DnsRecord {
 }
 
 // Records an operator needs for a domain: ownership verification, SPF,
-// DMARC. The MX records are managed by Cloudflare Email Routing itself.
-export function domainDnsRecords(domain: Domain): DnsRecord[] {
-  return [
+// DMARC, and - when the deployment has its own DKIM key - the DKIM public key.
+// The MX records are managed by Cloudflare Email Routing itself.
+export function domainDnsRecords(domain: Domain, dkimSelector = 'mailgent'): DnsRecord[] {
+  const records: DnsRecord[] = [
     {
       type: 'TXT',
       name: `_mailgent.${domain.name}`,
@@ -47,6 +48,17 @@ export function domainDnsRecords(domain: Domain): DnsRecord[] {
       purpose: 'DMARC (report-only)',
     },
   ];
+
+  if (domain.dkimPublicKey) {
+    records.push({
+      type: 'TXT',
+      name: `${dkimSelector}._domainkey.${domain.name}`,
+      content: `v=DKIM1; k=rsa; p=${domain.dkimPublicKey}`,
+      purpose: 'DKIM (own outbound signing key)',
+    });
+  }
+
+  return records;
 }
 
 // A domain is verified when either the ownership TXT record is published, or

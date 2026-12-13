@@ -70,6 +70,7 @@ export async function sendDraft(
     subject: draft.subject || '',
     text: draft.text,
     html: draft.html,
+    raw: rawEmail,
   });
 
   return { messageId: message?.id, threadId, delivered: delivery.delivered };

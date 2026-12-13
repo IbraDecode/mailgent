@@ -441,6 +441,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     subject: body.subject,
     text: body.text,
     html: body.html,
+    raw: rawEmail,
   });
   
   return c.json(

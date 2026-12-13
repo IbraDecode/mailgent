@@ -1,6 +1,15 @@
+import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      // `cloudflare:email` only exists inside the Workers runtime
+      'cloudflare:email': fileURLToPath(
+        new URL('./test/stubs/cloudflare-email.ts', import.meta.url)
+      ),
+    },
+  },
   test: {
     globals: true,
     environment: 'node',

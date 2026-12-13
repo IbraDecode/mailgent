@@ -101,6 +101,42 @@ describe('Domain verification', () => {
     expect(res.body.records.some((r: any) => r.name.startsWith('_dmarc.'))).toBe(true);
   });
 
+  it('exposes the DKIM record once the public key is configured', async () => {
+    const created = await post('/v0/domains', { name: 'dkim.example.com' });
+    const id = created.body.id;
+    const publicKey = 'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQ==';
+
+    const bad = await request(`/v0/domains/${id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ dkimPublicKey: 'not base64!' }),
+    });
+    expect(bad.status).toBe(400);
+
+    const patched = await request(`/v0/domains/${id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ dkimPublicKey: publicKey }),
+    });
+    expect(patched.status).toBe(200);
+    expect(patched.body.dkimPublicKey).toBe(publicKey);
+
+    const dns = await request(`/v0/domains/${id}/dns`, { headers });
+    const record = dns.body.records.find(
+      (r: any) => r.name === 'mailgent._domainkey.dkim.example.com'
+    );
+    expect(record.content).toBe(`v=DKIM1; k=rsa; p=${publicKey}`);
+
+    // The selector is a deployment setting
+    (env as Record<string, unknown>).DKIM_SELECTOR = 'custom';
+    const custom = await request(`/v0/domains/${id}/dns`, { headers });
+    expect(
+      custom.body.records.some(
+        (r: any) => r.name === 'custom._domainkey.dkim.example.com'
+      )
+    ).toBe(true);
+  });
+
   it('verifies the domain when the TXT record is published', async () => {
     const created = await post('/v0/domains', { name: 'owned.com' });
     const dns = await request(`/v0/domains/${created.body.id}/dns`, { headers });

@@ -14,7 +14,12 @@ dikerjakan sendiri-sendiri.
   punya Email Routing.
 - [x] **DNS & verifikasi domain**: endpoint record DNS (SPF/DMARC/verifikasi) dan
   verifikasi otomatis via DoH (TXT token atau MX Cloudflare).
-- **DKIM milik sendiri**: saat ini outbound memakai DKIM Cloudflare Email Routing.
+- **DKIM milik sendiri**: `src/services/dkim.ts` menandatangani MIME mentah
+  (relaxed/relaxed, RSA-SHA256) dengan kunci `DKIM_PRIVATE_KEY` + `DKIM_SELECTOR`;
+  outbound mengirim `EmailMessage` mentah lewat binding `send_email`, dan record
+  TXT `v=DKIM1` tersedia lewat `GET /v0/domains/:id/dns` setelah public key
+  didaftarkan (`PATCH /v0/domains/:id`). Tanpa kunci, tetap memakai DKIM
+  Cloudflare. Buat kunci dengan `scripts/generate-dkim-key.mjs`.
 
 ## Multi-tenancy & keamanan
 
@@ -47,7 +52,7 @@ dikerjakan sendiri-sendiri.
 
 - [x] Test untuk `src/middleware/auth.ts` dan jalur S3 `StorageService`
   (sekarang 98% dan 100% baris).
-- Coverage ambang minimum di CI (mis. 70%).
-- `npm audit` di CI; perbarui dependensi yang rentan.
+- [x] Coverage ambang minimum di CI: 70% baris/statement, 60% fungsi, 55% cabang di `vitest.config.ts`; CI menjalankan `npm run test:coverage`.
+- [x] `npm audit` di CI; 0 kerentanan pada dependensi produksi (vitest sudah diperbarui karena advisory tinypool).
 - [x] E2E dengan `wrangler dev` di CI (miniflare) selain unit test
   (`npm run test:e2e`, D1 lokal di direktori sementara).
