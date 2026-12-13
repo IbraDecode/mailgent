@@ -1,6 +1,6 @@
 // Tests for scheduled delivery (cron handler) and the draft send flow.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { processScheduled } from '../../src/handlers/scheduled';
+import { processScheduled, nextRetryDelay } from '../../src/handlers/scheduled';
 import { createTestEnv, seedApiKey, authHeader, type TestEnv } from '../helpers/env';
 import app from '../../src/index';
 
@@ -91,9 +91,117 @@ describe('Scheduled delivery', () => {
     const messages = await env.DB._client.execute("SELECT COUNT(*) AS n FROM messages WHERE direction = 'outbound'");
     expect(Number(messages.rows[0].n)).toBe(1);
   });
+
+  it('counts a failing item, records it and retries with backoff', async () => {
+    await insertScheduledMessage(Date.now() - 1000);
+    const send = vi.fn().mockRejectedValue(new Error('upstream down'));
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const first = await processScheduled(env);
+    expect(first.failed).toBe(1);
+    expect(first.messages).toBe(0);
+
+    const failure = await env.DB._client.execute(
+      'SELECT item_id, item_type, attempts, error, next_attempt_at FROM scheduled_failures'
+    );
+    expect(failure.rows).toHaveLength(1);
+    expect(failure.rows[0].item_id).toBe('msg_s');
+    expect(failure.rows[0].item_type).toBe('message');
+    expect(Number(failure.rows[0].attempts)).toBe(1);
+    expect(String(failure.rows[0].error)).toBe('upstream down');
+    expect(Number(failure.rows[0].next_attempt_at)).toBeGreaterThan(Date.now());
+
+    // The scheduled message is untouched and not retried before the backoff ends
+    const row = await env.DB._client.execute('SELECT scheduled_for FROM messages WHERE id = ?', ['msg_s']);
+    expect(row.rows[0].scheduled_for).not.toBeNull();
+    const second = await processScheduled(env);
+    expect(second.failed).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once the backoff has elapsed and clears the failure on success', async () => {
+    await insertScheduledMessage(Date.now() - 1000);
+    const send = vi.fn()
+      .mockRejectedValueOnce(new Error('temporary'))
+      .mockResolvedValueOnce({ messageId: 'cf' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    expect((await processScheduled(env)).failed).toBe(1);
+
+    // Pretend the backoff has passed
+    await env.DB._client.execute('UPDATE scheduled_failures SET next_attempt_at = ?', [Date.now() - 1]);
+
+    const retry = await processScheduled(env);
+    expect(retry.messages).toBe(1);
+    expect(retry.failed).toBe(0);
+    const failures = await env.DB._client.execute('SELECT COUNT(*) AS n FROM scheduled_failures');
+    expect(Number(failures.rows[0].n)).toBe(0);
+    const row = await env.DB._client.execute('SELECT scheduled_for FROM messages WHERE id = ?', ['msg_s']);
+    expect(row.rows[0].scheduled_for).toBeNull();
+  });
+
+  it('stops retrying an item after the maximum attempts', async () => {
+    await insertScheduledMessage(Date.now() - 1000);
+    (env as Record<string, unknown>).SEND_EMAIL = { send: vi.fn().mockRejectedValue(new Error('permanent')) };
+
+    await processScheduled(env);
+    await env.DB._client.execute(
+      'UPDATE scheduled_failures SET attempts = 8, next_attempt_at = NULL'
+    );
+
+    // No next_attempt_at means the item is neither retried nor lost
+    const result = await processScheduled(env);
+    expect(result.failed).toBe(0);
+    const failure = await env.DB._client.execute('SELECT attempts FROM scheduled_failures');
+    expect(Number(failure.rows[0].attempts)).toBe(8);
+  });
+
+  it('records failures for drafts too and keeps the draft', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO drafts (id, inbox_id, to_, subject, text, send_at, labels, created_at, updated_at)
+            VALUES ('dft_f', ?, '["user@example.org"]', 'Due draft', 'body', ?, '["draft"]', ?, ?)`,
+      args: [inboxId, Date.now() - 1000, Date.now(), Date.now()],
+    });
+    // Draft sending writes to storage before delivery; make that step fail
+    const storage = (env as Record<string, unknown>).STORAGE as { putMessageBody: () => Promise<string> };
+    vi.spyOn(storage, 'putMessageBody').mockRejectedValueOnce(new Error('bucket unavailable'));
+
+    const result = await processScheduled(env);
+
+    expect(result.failed).toBe(1);
+    expect(result.drafts).toBe(0);
+    const drafts = await env.DB._client.execute('SELECT COUNT(*) AS n FROM drafts');
+    expect(Number(drafts.rows[0].n)).toBe(1);
+    const failure = await env.DB._client.execute("SELECT item_type, error FROM scheduled_failures WHERE item_id = 'dft_f'");
+    expect(failure.rows[0].item_type).toBe('draft');
+    expect(String(failure.rows[0].error)).toBe('bucket unavailable');
+  });
+});
+
+describe('Retry backoff', () => {
+  it('backs off exponentially and gives up after the max attempts', () => {
+    expect(nextRetryDelay(1)).toBe(60_000);
+    expect(nextRetryDelay(2)).toBe(120_000);
+    expect(nextRetryDelay(4)).toBe(8 * 60_000);
+    // Capped at one hour
+    expect(nextRetryDelay(7)).toBe(60 * 60_000);
+    expect(nextRetryDelay(8)).toBeUndefined();
+    expect(nextRetryDelay(20)).toBeUndefined();
+  });
 });
 
 describe('Scheduling through the API', () => {
+  it('runs the scheduled work from the manual endpoint', async () => {
+    await insertScheduledMessage(Date.now() - 1000);
+
+    const res = await request('/scheduled', { method: 'POST' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, messages: 1, drafts: 0, failed: 0 });
+    const row = await env.DB._client.execute('SELECT scheduled_for FROM messages WHERE id = ?', ['msg_s']);
+    expect(row.rows[0].scheduled_for).toBeNull();
+  });
+
   it('accepts scheduledFor and does not deliver immediately', async () => {
     const res = await request(`/v0/inboxes/${inboxId}/messages/send`, {
       method: 'POST',

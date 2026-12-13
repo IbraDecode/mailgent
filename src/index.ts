@@ -98,12 +98,11 @@ app.post('/inbound', emailInboundHandler);
 // Scheduled Tasks
 // =============================================================================
 
-// Cron endpoint for scheduled tasks (webhook retries, scheduled sends)
+// Manual trigger for the same work the cron does (deliver due messages and
+// drafts); useful from tests and when a cron run needs to be replayed.
 app.post('/scheduled', async (c) => {
-  // This would be triggered by Cloudflare Cron
-  // For now, just acknowledge
-  console.log('Scheduled task triggered');
-  return c.json({ success: true });
+  const result = await processScheduled(c.env);
+  return c.json({ success: true, ...result });
 });
 
 // =============================================================================

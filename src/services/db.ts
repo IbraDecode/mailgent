@@ -867,6 +867,20 @@ export class DatabaseService {
   // Scheduled messages
   // =============================================================================
 
+  // Scheduled items whose retry backoff has not elapsed (or that gave up) are
+  // skipped, so a failing item is not retried on every cron run.
+  private async retryableIds(itemType: 'message' | 'draft'): Promise<string[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT item_id FROM scheduled_failures
+         WHERE item_type = ? AND (next_attempt_at IS NULL OR next_attempt_at > ?)`
+      )
+      .bind(itemType, Date.now())
+      .all();
+
+    return rows.results.map(r => String((r as { item_id: string }).item_id));
+  }
+
   async getScheduledMessages() {
     const now = Date.now();
     const results = await this.db
@@ -877,7 +891,8 @@ export class DatabaseService {
       .bind(now)
       .all();
 
-    return results.results.map(r => this.mapMessage(r));
+    const waiting = new Set(await this.retryableIds('message'));
+    return results.results.map(r => this.mapMessage(r)).filter(m => !waiting.has(m.id));
   }
 
   // Clears the schedule and marks the message as sent
@@ -903,7 +918,59 @@ export class DatabaseService {
       .bind(now)
       .all();
 
-    return results.results.map(r => this.mapDraft(r));
+    const waiting = new Set(await this.retryableIds('draft'));
+    return results.results.map(r => this.mapDraft(r)).filter(d => !waiting.has(d.id));
+  }
+
+  // Records a failed delivery attempt (or bumps the attempt count) and sets
+  // when the cron may retry it next.
+  async recordScheduledFailure(data: {
+    itemId: string;
+    itemType: 'message' | 'draft';
+    error?: string;
+    nextAttemptAt?: number;
+  }) {
+    const now = Date.now();
+    await this.db
+      .prepare(
+        `INSERT INTO scheduled_failures (item_id, item_type, attempts, error, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, 1, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET
+           attempts = attempts + 1,
+           error = excluded.error,
+           next_attempt_at = excluded.next_attempt_at,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        data.itemId,
+        data.itemType,
+        data.error ?? null,
+        data.nextAttemptAt ?? null,
+        now,
+        now
+      )
+      .run();
+  }
+
+  async clearScheduledFailure(itemId: string) {
+    await this.db.prepare('DELETE FROM scheduled_failures WHERE item_id = ?').bind(itemId).run();
+  }
+
+  async getScheduledFailure(itemId: string) {
+    const row = await this.db
+      .prepare('SELECT * FROM scheduled_failures WHERE item_id = ?')
+      .bind(itemId)
+      .first();
+
+    return row ? (toCamelCase(row) as { attempts: number; nextAttemptAt?: number }) : null;
+  }
+
+  async listScheduledFailures() {
+    const results = await this.db
+      .prepare('SELECT * FROM scheduled_failures ORDER BY updated_at DESC')
+      .all();
+
+    return results.results.map(r => toCamelCase(r));
   }
 
   // =============================================================================

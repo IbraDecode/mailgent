@@ -35,7 +35,10 @@ dikerjakan sendiri-sendiri.
 - [x] Lampiran penuh: isi lampiran inbound dan outbound disimpan ke bucket dengan
   metadata asli (nama, tipe, ukuran), bisa diunduh langsung atau lewat signed URL
   (`/v0/inboxes/:id/messages/:msgId/attachments/:attId/url`).
-- Scheduled send: worker cron memproses `scheduled_for`.
+- [x] Scheduled send: worker cron memproses `scheduled_for`. Kegagalan
+  pengiriman dicatat di tabel `scheduled_failures` (attempt, error, waktu retry)
+  dan dicoba ulang dengan backoff eksponensial (maks 1 jam, 8 percobaan);
+  `POST /scheduled` menjalankan proses yang sama secara manual.
 - [x] Webhook: retry dengan backoff, event delivery log, signing yang konsisten
   (`src/lib/signature.ts` dipakai semua jalur pengiriman, termasuk inbound).
 - [x] Export/import mailbox (JSONL lewat `/messages/export` dan `/messages/import`).
