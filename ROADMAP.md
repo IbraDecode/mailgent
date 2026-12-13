@@ -36,8 +36,8 @@ dikerjakan sendiri-sendiri.
   metadata asli (nama, tipe, ukuran), bisa diunduh langsung atau lewat signed URL
   (`/v0/inboxes/:id/messages/:msgId/attachments/:attId/url`).
 - Scheduled send: worker cron memproses `scheduled_for`.
-- Webhook: retry dengan backoff, event delivery log, signing yang konsisten
-  (`src/lib/signature.ts` vs salinan lokal di `email-inbound.ts`).
+- [x] Webhook: retry dengan backoff, event delivery log, signing yang konsisten
+  (`src/lib/signature.ts` dipakai semua jalur pengiriman, termasuk inbound).
 - [x] Export/import mailbox (JSONL lewat `/messages/export` dan `/messages/import`).
 
 ## Kualitas

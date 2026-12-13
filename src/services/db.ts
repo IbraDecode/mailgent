@@ -1093,10 +1093,9 @@ export class DatabaseService {
     const now = Date.now();
     await this.db
       .prepare(`
-        UPDATE webhooks 
-        SET consecutive_failures = consecutive_failures + 1, 
+        UPDATE webhooks
+        SET consecutive_failures = consecutive_failures + 1,
             last_failure_at = ?,
-            status = CASE WHEN consecutive_failures >= 4 THEN 'disconnected' ELSE status END,
             updated_at = ?
         WHERE id = ?
       `)

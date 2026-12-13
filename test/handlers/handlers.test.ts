@@ -5,7 +5,7 @@ import emailInboundHandler from '../../src/handlers/email-inbound';
 import { processQueueMessage } from '../../src/handlers/webhook-queue';
 import worker from '../../src/index';
 import { createTestEnv, type TestEnv } from '../helpers/env';
-import { signPayload } from '../../src/lib/signature';
+import { signPayload, verifySignature } from '../../src/lib/signature';
 
 function inboundApp() {
   const app = new Hono<{ Bindings: TestEnv }>();
@@ -178,7 +178,19 @@ describe('Inbound email handler', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [url, init] = fetchSpy.mock.calls[0];
     expect(url).toBe('https://hook.example.org');
-    expect((init?.headers as Record<string, string>)['Mgent-Signature']).toMatch(/^t=\d+,v1=[0-9a-f]+$/);
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['Mgent-Signature']).toMatch(/^t=\d+,v1=[0-9a-f]+$/);
+    // The timestamp header must be the one covered by the signature.
+    expect(headers['Mgent-Signature']).toContain(`t=${headers['Mgent-Timestamp']}`);
+    expect(await verifySignature(String(init?.body), headers['Mgent-Signature'], 'secret')).toBe(true);
+
+    const deliveries = await env.DB._client.execute(
+      'SELECT success, response_status FROM webhook_deliveries WHERE webhook_id = ?',
+      ['whk_1']
+    );
+    expect(deliveries.rows).toHaveLength(1);
+    expect(Number(deliveries.rows[0].success)).toBe(1);
+    expect(Number(deliveries.rows[0].response_status)).toBe(200);
   });
 
   it('records a failure when the webhook is unreachable', async () => {
@@ -195,6 +207,35 @@ describe('Inbound email handler', () => {
 
     const row = await env.DB._client.execute('SELECT consecutive_failures FROM webhooks WHERE id = ?', ['whk_2']);
     expect(Number(row.rows[0].consecutive_failures)).toBe(1);
+
+    const deliveries = await env.DB._client.execute(
+      'SELECT success, response_status, error FROM webhook_deliveries WHERE webhook_id = ?',
+      ['whk_2']
+    );
+    expect(deliveries.rows).toHaveLength(1);
+    expect(Number(deliveries.rows[0].success)).toBe(0);
+    expect(Number(deliveries.rows[0].response_status)).toBe(500);
+    expect(String(deliveries.rows[0].error)).toContain('500');
+  });
+
+  it('disconnects a webhook after the failure threshold', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'connected', 4, ?, ?)`,
+      args: ['whk_3', 'https://down.example.org', JSON.stringify(['message.received']), 'secret', Date.now(), Date.now()],
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('boom', { status: 502 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await postInbound(env, rawEmail());
+
+    const row = await env.DB._client.execute(
+      'SELECT status, consecutive_failures FROM webhooks WHERE id = ?',
+      ['whk_3']
+    );
+    expect(row.rows[0].status).toBe('disconnected');
+    expect(Number(row.rows[0].consecutive_failures)).toBe(5);
   });
 });
 
@@ -389,6 +430,82 @@ describe('Webhook queue consumer', () => {
     expect(Number(rows.rows[0].response_status)).toBe(200);
     expect(Number(rows.rows[1].success)).toBe(0);
     expect(String(rows.rows[1].error)).toContain('503');
+  });
+});
+
+describe('Webhook processing endpoint', () => {
+  async function seedWebhook(id = 'whk_h', status = 'connected', failures = 0) {
+    await env.DB._client.execute({
+      sql: `INSERT INTO webhooks (id, url, event_types, secret, status, consecutive_failures, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [id, 'https://hook.example.org', JSON.stringify(['message.received']), 'secret', status, failures, Date.now(), Date.now()],
+    });
+  }
+
+  const payload = { type: 'event', eventType: 'message.received', eventId: 'evt_1' };
+
+  async function postProcess(events: unknown[]) {
+    const res = await worker.fetch(
+      new Request('http://localhost/process-webhooks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events }),
+      }),
+      env as never
+    );
+    return { status: res.status, body: await res.json<any>() };
+  }
+
+  it('delivers events and records the success in the delivery log', async () => {
+    await seedWebhook();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok', { status: 200 }));
+
+    const res = await postProcess([{ webhookId: 'whk_h', payload }]);
+
+    expect(res.status).toBe(200);
+    expect(res.body.results[0]).toMatchObject({ webhookId: 'whk_h', success: true });
+
+    const rows = await env.DB._client.execute(
+      'SELECT success, response_status FROM webhook_deliveries WHERE webhook_id = ?',
+      ['whk_h']
+    );
+    expect(rows.rows).toHaveLength(1);
+    expect(Number(rows.rows[0].success)).toBe(1);
+    expect(Number(rows.rows[0].response_status)).toBe(200);
+  });
+
+  it('records failures and disconnects at the threshold', async () => {
+    await seedWebhook('whk_h', 'connected', 4);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('boom', { status: 500 }));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const res = await postProcess([{ webhookId: 'whk_h', payload }]);
+
+    expect(res.body.results[0].success).toBe(false);
+
+    const webhook = await env.DB._client.execute(
+      'SELECT status, consecutive_failures FROM webhooks WHERE id = ?',
+      ['whk_h']
+    );
+    expect(webhook.rows[0].status).toBe('disconnected');
+    expect(Number(webhook.rows[0].consecutive_failures)).toBe(5);
+
+    const deliveries = await env.DB._client.execute(
+      'SELECT success, response_status FROM webhook_deliveries WHERE webhook_id = ?',
+      ['whk_h']
+    );
+    expect(Number(deliveries.rows[0].success)).toBe(0);
+    expect(Number(deliveries.rows[0].response_status)).toBe(500);
+  });
+
+  it('reports an unknown webhook without sending', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const res = await postProcess([{ webhookId: 'whk_missing', payload }]);
+
+    expect(res.body.results[0]).toMatchObject({ success: false, error: 'Webhook not found' });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

@@ -11,10 +11,9 @@ import { EmailService } from '../services/email';
 import { parseRawEmail } from '../services/mime';
 import { reconstructReply } from '../services/quote';
 import { generateId } from '../lib/idempotency';
-import { signPayload, verifySignature } from '../lib/signature';
+import { verifySignature } from '../lib/signature';
+import { dispatchWebhook } from '../services/webhook';
 import { SystemLabels } from '../types';
-
-const MAX_FAILURES = 5;
 
 // HTTP inbound endpoint. When INBOUND_SIGNING_SECRET is configured the request
 // must carry a valid Mgent-Signature over its raw body; the Email Routing
@@ -168,7 +167,7 @@ export async function processInboundEmail(
       direction: 'inbound',
     });
     
-    await dispatchWebhooks(env, db, inbox.id, {
+    await dispatchWebhooks(db, inbox.id, {
       type: 'event',
       eventType: 'message.received',
       eventId: generateId('evt'),
@@ -184,40 +183,14 @@ export async function processInboundEmail(
 }
 
 async function dispatchWebhooks(
-  _env: Env,
   db: DatabaseService,
   inboxId: string,
   payload: WebhookPayload
 ) {
   const webhooks = await db.getConnectedWebhooks(inboxId);
-  
+
   for (const webhook of webhooks) {
     if (!webhook.eventTypes.includes(payload.eventType)) continue;
-    
-    try {
-      const response = await fetch(webhook.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Mgent-Signature': await signPayload(JSON.stringify(payload), webhook.secret),
-          'Mgent-Timestamp': Math.floor(Date.now() / 1000).toString(),
-        },
-        body: JSON.stringify(payload),
-      });
-      
-      if (response.ok) {
-        await db.resetWebhookFailures(webhook.id);
-      } else {
-        throw new Error(`HTTP ${response.status}`);
-      }
-    } catch (error) {
-      console.error(`Webhook dispatch failed for ${webhook.url}:`, error);
-      await db.incrementWebhookFailures(webhook.id);
-      
-      const updated = await db.getWebhook(webhook.id);
-      if (updated && updated.consecutiveFailures >= MAX_FAILURES) {
-        console.log(`Disconnecting webhook ${webhook.id} after ${MAX_FAILURES} failures`);
-      }
-    }
+    await dispatchWebhook(db, webhook, payload);
   }
 }
