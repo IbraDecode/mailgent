@@ -57,7 +57,7 @@ All paths are `/v0/inboxes/:inboxId/...`.
 | POST | `/messages/import` | Raw JSONL body |
 | GET | `/messages/:messageId` | Full message with bodies/attachments |
 | GET | `/messages/:messageId/raw` | Raw RFC 822 |
-| POST | `/messages/send` | `{ to, cc?, bcc?, subject, text?, html?, attachments?, scheduledFor? }` |
+| POST | `/messages/send` | `{ to, cc?, bcc?, subject, text?|body?, html?, attachments?, scheduledFor? }` |
 | POST | `/messages/:messageId/reply` | `{ text?, html?, attachments? }` |
 | POST | `/messages/:messageId/reply-all` | Same |
 | POST | `/messages/:messageId/forward` | `{ to, text?, html? }` |
@@ -95,11 +95,11 @@ Send response: `{ message_id, thread_id, delivered }`. Without the
 | Method | Path | Body / notes |
 | --- | --- | --- |
 | GET | `/v0/inboxes/:id/drafts` | |
-| POST | `/v0/inboxes/:id/drafts` | `{ to?, cc?, bcc?, subject?, text?, html?, sendAt? }` |
+| POST | `/v0/inboxes/:id/drafts` | `{ to?, cc?, bcc?, subject?, text?|body?, html?, sendAt? }` |
 | GET | `/v0/inboxes/:id/drafts/:did` | |
 | PATCH | `/v0/inboxes/:id/drafts/:did` | Same fields |
 | DELETE | `/v0/inboxes/:id/drafts/:did` | |
-| POST | `/v0/inboxes/:id/drafts/:did/send` | Sends now (or keeps `sendAt`) |
+| POST | `/v0/inboxes/:id/drafts/:did/send` | Sends now; request body is optional (`{ to? }`); `400` if the draft is empty |
 | GET | `/v0/inboxes/:id/drafts/:did/attachments/:aid` | Download |
 
 ## Webhooks

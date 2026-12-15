@@ -48,6 +48,12 @@ dikerjakan sendiri-sendiri.
   (`src/lib/signature.ts` dipakai semua jalur pengiriman, termasuk inbound).
 - [x] Export/import mailbox (JSONL lewat `/messages/export` dan `/messages/import`).
 
+## Bug yang diketahui
+
+- [ ] `reply-all` dan `forward` masih stub: route mengembalikan `201` tanpa
+  membangun maupun mengirim email (dan `forward` tidak menyimpan pesan).
+  Implementasikan penuh seperti `reply`, dengan test.
+
 ## Kualitas
 
 - [x] Test untuk `src/middleware/auth.ts` dan jalur S3 `StorageService`

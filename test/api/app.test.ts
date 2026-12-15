@@ -456,6 +456,20 @@ describe('Messages API', () => {
     expect(noBody.status).toBe(400);
   });
 
+  it('accepts body as an alias for text', async () => {
+    const inbox = await createInbox();
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Hi', body: 'hello via alias' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(res.status).toBe(201);
+
+    const message = await request(env, `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}`, {
+      headers,
+    });
+    expect(message.body.extractedText).toBe('hello via alias');
+  });
+
   it('rejects a reply whose attachments are not an array', async () => {
     const inbox = await createInbox();
     const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
@@ -539,5 +553,19 @@ describe('Webhooks API', () => {
     expect(log.status).toBe(200);
     expect(log.body.count).toBe(1);
     expect(log.body.data[0].responseStatus).toBe(200);
+  });
+});
+
+describe('Error handling', () => {
+  it('reports a malformed JSON body as 400, not 500', async () => {
+    const res = await request(env, '/v0/inboxes', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: '{not json',
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.name).toBe('ValidationError');
+    expect(res.body.errors[0].field).toBe('body');
   });
 });

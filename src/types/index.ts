@@ -165,6 +165,8 @@ export interface MessageListItem extends Omit<Message, 'bodyR2Key' | 'attachment
 
 export interface SendMessageRequest {
   to: string | string[];
+  // Alias for text, for clients that send {"body": "..."}
+  body?: string;
   cc?: string | string[];
   bcc?: string | string[];
   subject: string;
@@ -180,6 +182,8 @@ export interface SendMessageRequest {
 
 export interface ReplyRequest {
   text?: string;
+  // Alias for text
+  body?: string;
   html?: string;
   cc?: string | string[];
   attachments?: SendAttachment[];
@@ -189,6 +193,8 @@ export interface ReplyRequest {
 export interface ForwardRequest {
   to: string | string[];
   text?: string;
+  // Alias for text
+  body?: string;
   html?: string;
   attachments?: SendAttachment[];
   labels?: string[];
@@ -249,6 +255,8 @@ export interface Draft {
 
 export interface CreateDraftRequest {
   to?: string | string[];
+  // Alias for text
+  body?: string;
   cc?: string | string[];
   bcc?: string | string[];
   subject?: string;

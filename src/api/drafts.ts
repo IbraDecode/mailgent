@@ -98,7 +98,7 @@ app.post('/:inboxId/drafts', async (c) => {
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     bcc: body.bcc ? (Array.isArray(body.bcc) ? body.bcc : [body.bcc]) : undefined,
     subject: body.subject,
-    text: body.text,
+    text: body.text ?? body.body,
     html: body.html,
     attachments: body.attachments,
     headers: body.headers,
@@ -131,6 +131,7 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
   
   const updated = await db.updateDraft(draftId, {
     ...body,
+    text: body.text ?? body.body,
     to: body.to ? (Array.isArray(body.to) ? body.to : [body.to]) : undefined,
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     bcc: body.bcc ? (Array.isArray(body.bcc) ? body.bcc : [body.bcc]) : undefined,
@@ -167,8 +168,9 @@ app.delete('/:inboxId/drafts/:draftId', async (c) => {
 app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId } = c.req.param();
-  const body = await c.req.json<{ to?: string | string[] } | undefined>();
-  
+  // The body is optional: a draft can be sent as-is
+  const body = await c.req.json<{ to?: string | string[] } | undefined>().catch(() => undefined);
+
   const inbox = await db.getInbox(inboxId);
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
@@ -185,7 +187,14 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   if (!to || to.length === 0) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'to', message: 'Recipients required' }] }, 400);
   }
-  
+
+  if (!draft.text && !draft.html && !(draft.attachments && draft.attachments.length > 0)) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'body', message: 'Draft has no text, html or attachments to send' }] },
+      400
+    );
+  }
+
   const result = await sendDraft(c.env, db, inbox, draft, to);
   
   return c.json(

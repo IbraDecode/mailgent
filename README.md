@@ -196,7 +196,11 @@ the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
 |--------|------|---------|
 | `GET` | `/v0/inboxes/:id/drafts` | List drafts |
 | `POST` | `/v0/inboxes/:id/drafts` | Create draft |
-| `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft |
+| `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft (no request body needed) |
+
+Drafts and messages accept `body` as an alias for `text`. Sending a draft that
+has no `text`, `html` or attachments returns `400` instead of sending an empty
+message, and a missing or malformed JSON body returns `400`, never `500`.
 
 ### Webhooks
 

@@ -127,6 +127,13 @@ app.notFound((c) => {
 
 app.onError((err, c) => {
   console.error('Unhandled error:', err);
+  // A missing or malformed JSON body is the client's mistake, not a crash
+  if (err instanceof SyntaxError) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'body', message: 'Invalid or missing JSON body' }] },
+      400
+    );
+  }
   return c.json({ name: 'Error', message: 'Internal server error' }, 500);
 });
 

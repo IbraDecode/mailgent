@@ -355,6 +355,7 @@ app.post('/:inboxId/messages/send', async (c) => {
   const emailService = new EmailService();
   const inboxId = c.req.param('inboxId');
   const body = await c.req.json<SendMessageRequest>();
+  const text = body.text ?? body.body;
   
   const inbox = await db.getInbox(inboxId);
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
@@ -371,7 +372,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     }, 400);
   }
   
-  if (!body.text && !body.html) {
+  if (!text && !body.html) {
     return c.json({ 
       name: 'ValidationError', 
       errors: [{ field: 'body', message: 'Either text or html body is required' }] 
@@ -387,7 +388,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     to,
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     subject: body.subject,
-    text: body.text,
+    text,
     html: body.html,
     attachments: body.attachments,
     messageId,
@@ -423,7 +424,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     subject: body.subject,
     bodyR2Key,
     attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
-    extractedText: body.text,
+    extractedText: text,
     extractedHtml: body.html,
     labels,
     direction: 'outbound',
@@ -439,7 +440,7 @@ app.post('/:inboxId/messages/send', async (c) => {
     from: inbox.email,
     to,
     subject: body.subject,
-    text: body.text,
+    text,
     html: body.html,
     raw: rawEmail,
   });
@@ -461,6 +462,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   const emailService = new EmailService();
   const { inboxId, messageId } = c.req.param();
   const body = await c.req.json<ReplyRequest>();
+  const text = body.text ?? body.body;
   
   if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
     return c.json({
@@ -477,7 +479,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     return c.json({ name: 'Error', message: 'Message not found' }, 404);
   }
   
-  if (!body.text && !body.html) {
+  if (!text && !body.html) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'body', message: 'Either text or html body is required' }] }, 400);
   }
   
@@ -485,7 +487,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   const parentText = originalMessage.extractedText || '';
   
   const reconstructed = reconstructReply({
-    currentText: body.text,
+    currentText: text,
     currentHtml: body.html,
     parentText,
   });
@@ -495,7 +497,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     from: inbox.email,
     to: [originalFrom.email],
     subject: originalMessage.subject.startsWith('Re:') ? originalMessage.subject : `Re: ${originalMessage.subject}`,
-    text: body.text,
+    text,
     html: body.html,
     inReplyTo: originalMessage.messageId,
     messageId: messageIdNew,
