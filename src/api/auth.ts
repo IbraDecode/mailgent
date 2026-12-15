@@ -14,11 +14,17 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-// Protect every auth route except creating the first API key
+// Protect every auth route. Creating the first API key is the one open door:
+// a fresh deployment has no key yet. Once any key exists, key creation needs
+// authentication - otherwise anyone who knows the URL could mint one.
 app.use('/*', async (c, next): Promise<Response | void> => {
   if (c.req.method === 'POST' && c.req.path.endsWith('/auth/api-keys')) {
-    await next();
-    return;
+    const db = new DatabaseService(c.env.DB);
+    const { count } = await db.listApiKeys(1);
+    if (count === 0) {
+      await next();
+      return;
+    }
   }
   return authMiddleware()(c, next);
 });
