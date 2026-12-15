@@ -29,6 +29,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Check OpenCode skills
+        run: npm run check:skills
+
       - name: Test
         run: npm run test:coverage -- --run
 

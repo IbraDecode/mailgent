@@ -59,8 +59,11 @@ npm run typecheck && npm run lint && npm test
 ## Working with an AI agent
 
 This repository ships OpenCode agent definitions in `.opencode/agents/`
-(`reviewer`, `docs-writer`, `test-runner`). See `AGENTS.md` for the project
-conventions an agent should follow.
+(`reviewer`, `docs-writer`, `test-runner`) and task skills in
+`.opencode/skills/` (`mailgent`, `mailgent-api`, `mailgent-deploy`). See
+`AGENTS.md` for the skill table and project conventions, and
+`docs/opencode-skills.md` for how the skills are structured. Validate them with
+`npm run check:skills`.
 
 ## Security
 
