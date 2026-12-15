@@ -58,9 +58,9 @@ All paths are `/v0/inboxes/:inboxId/...`.
 | GET | `/messages/:messageId` | Full message with bodies/attachments |
 | GET | `/messages/:messageId/raw` | Raw RFC 822 |
 | POST | `/messages/send` | `{ to, cc?, bcc?, subject, text?|body?, html?, attachments?, scheduledFor? }` |
-| POST | `/messages/:messageId/reply` | `{ text?, html?, attachments? }` |
-| POST | `/messages/:messageId/reply-all` | Same |
-| POST | `/messages/:messageId/forward` | `{ to, text?, html? }` |
+| POST | `/messages/:messageId/reply` | `{ text?|body?, html?, cc?, attachments?, labels? }` |
+| POST | `/messages/:messageId/reply-all` | Same; `to` is the original sender plus everyone on the message except this inbox |
+| POST | `/messages/:messageId/forward` | `{ to, text?|body?, html?, attachments?, labels? }`, new thread, original attachments copied |
 | PATCH | `/messages/:messageId` | `{ labels?, isRead? }` |
 | DELETE | `/messages/:messageId` | |
 | GET | `/messages/:messageId/attachments/:attachmentId` | Download bytes |
@@ -68,6 +68,8 @@ All paths are `/v0/inboxes/:inboxId/...`.
 
 Send response: `{ message_id, thread_id, delivered }`. Without the
 `send_email` binding, `delivered` is `false` but the message is stored.
+`reply`, `reply-all` and `forward` build, store and deliver the same way and
+return the same shape.
 
 ## Saved searches
 

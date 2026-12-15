@@ -52,6 +52,57 @@ async function createInbox(username = 'agent') {
   return res.body;
 }
 
+let seedCounter = 0;
+
+// Seed an inbound message the way the email() handler would store it, so the
+// reply routes have a real original to work from.
+async function seedInboundMessage(
+  inbox: { id: string },
+  overrides: {
+    from?: string;
+    to?: string[];
+    cc?: string[];
+    subject?: string;
+    text?: string;
+    attachments?: unknown[];
+  } = {}
+) {
+  const now = Date.now();
+  seedCounter += 1;
+  const id = `msg_in_${seedCounter}`;
+  const threadId = `thr_in_${seedCounter}`;
+  const messageId = `<${id}@example.org>`;
+
+  await env.DB._client.execute({
+    sql: 'INSERT INTO threads (id, inbox_id, subject, last_message_at, created_at) VALUES (?, ?, ?, ?, ?)',
+    args: [threadId, inbox.id, overrides.subject ?? 'Team update', now, now],
+  });
+  await env.DB._client.execute({
+    sql: `INSERT INTO messages (id, thread_id, inbox_id, message_id, from_, to_, cc, subject, body_r2_key,
+            attachments, extracted_text, labels, direction, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      id,
+      threadId,
+      inbox.id,
+      messageId,
+      overrides.from ?? 'alice@example.org',
+      JSON.stringify(overrides.to ?? ['agent@example.com']),
+      overrides.cc ? JSON.stringify(overrides.cc) : null,
+      overrides.subject ?? 'Team update',
+      `messages/${id}`,
+      overrides.attachments ? JSON.stringify(overrides.attachments) : null,
+      overrides.text ?? 'original body',
+      '["received"]',
+      'inbound',
+      now,
+      now,
+    ],
+  });
+
+  return { id, threadId, messageId };
+}
+
 describe('Auth API', () => {
   it('rejects requests without an API key', async () => {
     const res = await request(env, '/v0/auth/me');
@@ -494,6 +545,303 @@ describe('Messages API', () => {
       headers: { ...headers, 'Content-Type': 'application/json' },
     });
     expect(ok.status).toBe(201);
+  });
+
+  it('hands a reply to the send_email binding', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox);
+
+    const withoutBinding = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${original.id}/reply`,
+      {
+        ...json({ text: 'thanks', cc: 'carol@example.net' }),
+        headers: { ...headers, 'Content-Type': 'application/json' },
+      }
+    );
+    expect(withoutBinding.status).toBe(201);
+    expect(withoutBinding.body.delivered).toBe(false);
+
+    const created = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${withoutBinding.body.message_id}`,
+      { headers }
+    );
+    expect(created.body.cc).toEqual(['carol@example.net']);
+
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const withBinding = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${original.id}/reply`,
+      {
+        ...json({ text: 'thanks', cc: 'carol@example.net' }),
+        headers: { ...headers, 'Content-Type': 'application/json' },
+      }
+    );
+    expect(withBinding.status).toBe(201);
+    expect(withBinding.body.delivered).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['alice@example.org'],
+        cc: ['carol@example.net'],
+        subject: 'Re: Team update',
+      })
+    );
+  });
+
+  it('rejects a reply whose cc is not an email address', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox);
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${original.id}/reply`, {
+      ...json({ text: 'hi', cc: 'not-an-email' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body.errors[0].field).toBe('cc');
+  });
+
+  it('replies all to the sender and every recipient but this inbox', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox, {
+      to: ['agent@example.com', 'bob@example.net'],
+      cc: ['carol@example.net'],
+    });
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${original.id}/reply-all`, {
+      ...json({
+        text: 'all in on this',
+        cc: 'dave@example.net',
+        attachments: [
+          {
+            filename: 'note.txt',
+            contentType: 'text/plain',
+            content: Buffer.from('attached').toString('base64'),
+          },
+        ],
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.delivered).toBe(false);
+
+    const created = await request(env, `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}`, {
+      headers,
+    });
+    expect(created.body).toMatchObject({
+      threadId: original.threadId,
+      inReplyTo: original.messageId,
+      from: 'agent@example.com',
+      to: ['alice@example.org', 'bob@example.net'],
+      cc: ['carol@example.net', 'dave@example.net'],
+      subject: 'Re: Team update',
+      labels: ['sent'],
+      direction: 'outbound',
+    });
+    expect(created.body.references).toContain(original.messageId);
+    expect(created.body.attachments[0].filename).toBe('note.txt');
+
+    const raw = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}/raw`,
+      { headers }
+    );
+    expect(raw.body.raw).toContain('To: alice@example.org, bob@example.net');
+    expect(raw.body.raw).toContain('Cc: carol@example.net, dave@example.net');
+    expect(raw.body.raw).toContain(`In-Reply-To: ${original.messageId}`);
+    expect(raw.body.raw).toContain('all in on this');
+  });
+
+  it('delivers a reply-all through the send_email binding with its cc', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox, { cc: ['carol@example.net'] });
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${original.id}/reply-all`, {
+      ...json({ text: 'all in' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.delivered).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['alice@example.org'],
+        cc: ['carol@example.net'],
+        subject: 'Re: Team update',
+      })
+    );
+  });
+
+  it('rejects a reply-all that has nobody to answer', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox, {
+      from: 'agent@example.com',
+      to: ['agent@example.com'],
+    });
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${original.id}/reply-all`, {
+      ...json({ text: 'note to self' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      name: 'ValidationError',
+      errors: [{ field: 'to', message: 'No recipients to reply to' }],
+    });
+  });
+
+  it('validates reply-all input', async () => {
+    const inbox = await createInbox();
+    const original = await seedInboundMessage(inbox);
+    const url = `/v0/inboxes/${inbox.id}/messages/${original.id}/reply-all`;
+    const post = (body: unknown) =>
+      request(env, url, { ...json(body), headers: { ...headers, 'Content-Type': 'application/json' } });
+
+    const noBody = await post({});
+    expect(noBody.status).toBe(400);
+    expect(noBody.body.errors[0].field).toBe('body');
+
+    const badCc = await post({ text: 'hi', cc: 'not-an-email' });
+    expect(badCc.status).toBe(400);
+    expect(badCc.body.errors[0].field).toBe('cc');
+
+    const badAttachments = await post({ text: 'hi', attachments: 'nope' });
+    expect(badAttachments.status).toBe(400);
+    expect(badAttachments.body.errors[0].field).toBe('attachments');
+
+    const missingJson = await request(env, url, { method: 'POST', headers });
+    expect(missingJson.status).toBe(400);
+  });
+
+  it('forwards a message with its attachments into a new thread', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({
+        to: ['user@example.org'],
+        subject: 'With file',
+        text: 'see attachment',
+        attachments: [
+          {
+            filename: 'notes.txt',
+            contentType: 'text/plain',
+            content: Buffer.from('file body').toString('base64'),
+          },
+        ],
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/forward`, {
+      ...json({ to: 'carol@example.net', text: 'fyi' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.delivered).toBe(false);
+    expect(res.body.thread_id).not.toBe(sent.body.thread_id);
+
+    const forwarded = await request(env, `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}`, {
+      headers,
+    });
+    expect(forwarded.body).toMatchObject({
+      threadId: res.body.thread_id,
+      from: 'agent@example.com',
+      to: ['carol@example.net'],
+      subject: 'Fwd: With file',
+      labels: ['sent'],
+      direction: 'outbound',
+    });
+    expect(forwarded.body.extractedText).toContain('fyi');
+    expect(forwarded.body.extractedText).toContain('---------- Forwarded message ----------');
+    expect(forwarded.body.extractedText).toContain('Subject: With file');
+    expect(forwarded.body.extractedText).toContain('> see attachment');
+
+    // The attachment was copied into the new message
+    const attachment = forwarded.body.attachments[0];
+    expect(attachment.filename).toBe('notes.txt');
+    const file = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}/attachments/${attachment.id}`,
+      { headers }
+    );
+    expect(file.body).toBe('file body');
+
+    const raw = await request(
+      env,
+      `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}/raw`,
+      { headers }
+    );
+    expect(raw.body.raw).toContain('Subject: Fwd: With file');
+    expect(raw.body.raw).toContain('notes.txt');
+    expect(raw.body.raw).toContain('ZmlsZSBib2R5');
+  });
+
+  it('forwards without a note and delivers through the binding', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Plain', text: 'hello' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const res = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/forward`, {
+      ...json({ to: ['carol@example.net'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.delivered).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['carol@example.net'],
+        subject: 'Fwd: Plain',
+        text: expect.stringContaining('> hello'),
+      })
+    );
+
+    const forwarded = await request(env, `/v0/inboxes/${inbox.id}/messages/${res.body.message_id}`, {
+      headers,
+    });
+    expect(forwarded.body.extractedText).toContain('---------- Forwarded message ----------');
+  });
+
+  it('validates forward input', async () => {
+    const inbox = await createInbox();
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], subject: 'Hi', text: 'hello' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    const url = `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/forward`;
+    const post = (body: unknown) =>
+      request(env, url, { ...json(body), headers: { ...headers, 'Content-Type': 'application/json' } });
+
+    const noTo = await post({ text: 'hi' });
+    expect(noTo.status).toBe(400);
+    expect(noTo.body.errors[0]).toEqual({ field: 'to', message: 'to is required' });
+
+    const badTo = await post({ to: ['not-an-email'] });
+    expect(badTo.status).toBe(400);
+    expect(badTo.body.errors[0].field).toBe('to');
+
+    const badAttachments = await post({ to: ['carol@example.net'], attachments: 'nope' });
+    expect(badAttachments.status).toBe(400);
+    expect(badAttachments.body.errors[0].field).toBe('attachments');
+
+    const missingJson = await request(env, url, { method: 'POST', headers });
+    expect(missingJson.status).toBe(400);
+
+    const unknownInbox = await request(env, '/v0/inboxes/ibx_nope/messages/msg_x/forward', {
+      ...json({ to: ['carol@example.net'] }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(unknownInbox.status).toBe(404);
   });
 });
 

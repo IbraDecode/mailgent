@@ -167,6 +167,12 @@ attachments that still exist in the bucket (rebuilding the raw body from the
 extracted text otherwise), and skips messages already imported, so importing
 the same file twice is idempotent.
 
+`reply`, `reply-all` and `forward` build, store and deliver the outgoing
+message like `send` does, returning `{ message_id, thread_id, delivered }`.
+`reply-all` addresses the original sender and every recipient except the
+inbox itself, plus any `cc` you add; `forward` starts a new thread with a
+`Fwd:` subject and carries the original attachments into it.
+
 ### Saved Searches
 
 Named filter sets stored per inbox. A saved search takes the same filters as

@@ -50,9 +50,13 @@ dikerjakan sendiri-sendiri.
 
 ## Bug yang diketahui
 
-- [ ] `reply-all` dan `forward` masih stub: route mengembalikan `201` tanpa
-  membangun maupun mengirim email (dan `forward` tidak menyimpan pesan).
-  Implementasikan penuh seperti `reply`, dengan test.
+- [x] `reply-all` dan `forward` sudah diimplementasikan penuh seperti `reply`:
+  `reply-all` membangun MIME dengan penerima asli (sender + semua penerima
+  kecuali inbox sendiri, plus `cc` tambahan) beserta `In-Reply-To`/
+  `References`, `forward` membuat thread baru ber-subjek `Fwd:` dan menyalin
+  lampiran aslinya; keduanya menyimpan pesan dan mengirim lewat binding
+  `send_email` dengan respons `{ message_id, thread_id, delivered }`. `reply`
+  juga ikut dikirim dan kini menerima `cc`.
 
 ## Kualitas
 

@@ -9,6 +9,9 @@ import { signDkim } from './dkim';
 export interface OutboundEmail {
   from: string;
   to: string[];
+  // Reply-all and reply-with-cc recipients. Only the raw (DKIM) path carried
+  // them before, so a deployment without its own key silently dropped them.
+  cc?: string[];
   subject: string;
   text?: string;
   html?: string;
@@ -65,6 +68,7 @@ export async function sendOutboundEmail(
     await binding.send({
       from: email.from,
       to: email.to,
+      cc: email.cc,
       subject: email.subject,
       text: email.text,
       html: email.html,

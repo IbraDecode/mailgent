@@ -54,10 +54,22 @@ describe('Outbound email', () => {
     expect(send).toHaveBeenCalledWith({
       from: 'agent@example.com',
       to: ['user@example.org'],
+      cc: undefined,
       subject: 'Hi',
       text: 'hello',
       html: undefined,
     });
+  });
+
+  it('keeps cc recipients in the structured form', async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
+
+    await sendOutboundEmail(env({ SEND_EMAIL: { send } }), {
+      ...email,
+      cc: ['carol@example.net'],
+    });
+
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ cc: ['carol@example.net'] }));
   });
 
   it('sends a signed raw EmailMessage when DKIM is configured', async () => {

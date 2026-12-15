@@ -3,15 +3,15 @@
 // ============================================================================
 
 import { Hono } from 'hono';
-import type { Attachment, Env, SendAttachment, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
+import type { Attachment, Env, Message, SendAttachment, SendMessageRequest, ReplyRequest, ForwardRequest, UpdateMessageRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { createStorage } from '../services/storage';
 import { sendOutboundEmail } from '../services/outbound';
 import { EmailService } from '../services/email';
-import { reconstructReply } from '../services/quote';
+import { reconstructReply, buildForwardedText, buildForwardedHtml } from '../services/quote';
 import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
-import { base64ToBytes, sanitizeAttachmentFilename } from '../lib/attachments';
+import { base64ToBytes, bytesToBase64, sanitizeAttachmentFilename } from '../lib/attachments';
 import { filtersFromQuery } from '../lib/filters';
 import { SystemLabels } from '../types';
 
@@ -482,7 +482,16 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   if (!text && !body.html) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'body', message: 'Either text or html body is required' }] }, 400);
   }
-  
+
+  const cc = addressArray(body.cc);
+  const ccValidation = validateEmails(cc);
+  if (!ccValidation.valid) {
+    return c.json({
+      name: 'ValidationError',
+      errors: ccValidation.errors.map(msg => ({ field: 'cc', message: msg })),
+    }, 400);
+  }
+
   const originalFrom = emailService.parseEmailAddress(originalMessage.from);
   const parentText = originalMessage.extractedText || '';
   
@@ -493,10 +502,14 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
   });
   
   const messageIdNew = emailService.generateMessageId(inbox.domain);
+  const subject = originalMessage.subject.startsWith('Re:')
+    ? originalMessage.subject
+    : `Re: ${originalMessage.subject}`;
   const rawEmail = emailService.buildEmail({
     from: inbox.email,
     to: [originalFrom.email],
-    subject: originalMessage.subject.startsWith('Re:') ? originalMessage.subject : `Re: ${originalMessage.subject}`,
+    cc: cc.length > 0 ? cc : undefined,
+    subject,
     text,
     html: body.html,
     inReplyTo: originalMessage.messageId,
@@ -514,6 +527,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     inReplyTo: originalMessage.messageId,
     from: inbox.email,
     to: [originalFrom.email],
+    cc: cc.length > 0 ? cc : undefined,
     subject: originalMessage.subject,
     bodyR2Key,
     extractedText: reconstructed.extractedText,
@@ -521,8 +535,21 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     labels,
     direction: 'outbound',
   });
-  
-  return c.json({ message_id: message?.id, thread_id: originalMessage.threadId }, 201);
+
+  const delivery = await sendOutboundEmail(c.env, {
+    from: inbox.email,
+    to: [originalFrom.email],
+    cc: cc.length > 0 ? cc : undefined,
+    subject,
+    text,
+    html: body.html,
+    raw: rawEmail,
+  });
+
+  return c.json(
+    { message_id: message?.id, thread_id: originalMessage.threadId, delivered: delivery.delivered },
+    201
+  );
 });
 
 // =============================================================================
@@ -532,17 +559,114 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
 
 app.post('/:inboxId/messages/:messageId/reply-all', async (c) => {
   const db = new DatabaseService(c.env.DB);
+  const storage = createStorage(c.env);
+  const emailService = new EmailService();
   const { inboxId, messageId } = c.req.param();
-  
+  const body = await c.req.json<ReplyRequest>();
+  const text = body.text ?? body.body;
+
+  if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
+    return c.json({
+      name: 'ValidationError',
+      errors: [{ field: 'attachments', message: 'attachments must be an array' }],
+    }, 400);
+  }
+
   const inbox = await db.getInbox(inboxId);
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
-  
+
   const originalMessage = await db.getMessage(messageId);
   if (!originalMessage || originalMessage.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Message not found' }, 404);
   }
-  
-  return c.json({ message_id: messageId, thread_id: originalMessage.threadId }, 201);
+
+  if (!text && !body.html) {
+    return c.json({ name: 'ValidationError', errors: [{ field: 'body', message: 'Either text or html body is required' }] }, 400);
+  }
+
+  const extraCc = addressArray(body.cc);
+  const ccValidation = validateEmails(extraCc);
+  if (!ccValidation.valid) {
+    return c.json({
+      name: 'ValidationError',
+      errors: ccValidation.errors.map(msg => ({ field: 'cc', message: msg })),
+    }, 400);
+  }
+
+  // Everyone on the original message except ourselves; a thread that only
+  // ever involved this inbox has nobody to answer.
+  const recipients = replyAllRecipients(originalMessage, inbox.email, extraCc);
+  if (recipients.to.length === 0) {
+    return c.json({
+      name: 'ValidationError',
+      errors: [{ field: 'to', message: 'No recipients to reply to' }],
+    }, 400);
+  }
+  const cc = recipients.cc.length > 0 ? recipients.cc : undefined;
+
+  const reconstructed = reconstructReply({
+    currentText: text,
+    currentHtml: body.html,
+    parentText: originalMessage.extractedText || '',
+  });
+
+  const subject = originalMessage.subject.startsWith('Re:')
+    ? originalMessage.subject
+    : `Re: ${originalMessage.subject}`;
+  const references = threadReferences(originalMessage);
+  const messageIdNew = emailService.generateMessageId(inbox.domain);
+
+  const rawEmail = emailService.buildEmail({
+    from: inbox.email,
+    to: recipients.to,
+    cc,
+    subject,
+    text,
+    html: body.html,
+    attachments: body.attachments,
+    inReplyTo: originalMessage.messageId,
+    references,
+    messageId: messageIdNew,
+  });
+
+  const bodyR2Key = await storage.putMessageBody(messageIdNew, rawEmail);
+  const labels = body.labels || [SystemLabels.SENT];
+  const messageDbId = generateId('msg');
+  const storedAttachments = await storeAttachments(storage, messageDbId, body.attachments);
+
+  const message = await db.createMessage({
+    id: messageDbId,
+    threadId: originalMessage.threadId,
+    inboxId,
+    messageId: messageIdNew,
+    inReplyTo: originalMessage.messageId,
+    from: inbox.email,
+    to: recipients.to,
+    cc,
+    subject,
+    bodyR2Key,
+    attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
+    extractedText: reconstructed.extractedText,
+    extractedHtml: reconstructed.extractedHtml,
+    references,
+    labels,
+    direction: 'outbound',
+  });
+
+  const delivery = await sendOutboundEmail(c.env, {
+    from: inbox.email,
+    to: recipients.to,
+    cc,
+    subject,
+    text,
+    html: body.html,
+    raw: rawEmail,
+  });
+
+  return c.json(
+    { message_id: message?.id, thread_id: originalMessage.threadId, delivered: delivery.delivered },
+    201
+  );
 });
 
 // =============================================================================
@@ -552,28 +676,104 @@ app.post('/:inboxId/messages/:messageId/reply-all', async (c) => {
 
 app.post('/:inboxId/messages/:messageId/forward', async (c) => {
   const db = new DatabaseService(c.env.DB);
+  const storage = createStorage(c.env);
+  const emailService = new EmailService();
   const { inboxId, messageId } = c.req.param();
   const body = await c.req.json<ForwardRequest>();
-  
+
+  if (body.attachments !== undefined && !Array.isArray(body.attachments)) {
+    return c.json({
+      name: 'ValidationError',
+      errors: [{ field: 'attachments', message: 'attachments must be an array' }],
+    }, 400);
+  }
+
   const inbox = await db.getInbox(inboxId);
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
-  
+
   const originalMessage = await db.getMessage(messageId);
   if (!originalMessage || originalMessage.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Message not found' }, 404);
   }
-  
-  const to = Array.isArray(body.to) ? body.to : [body.to];
+
+  const to = addressArray(body.to);
   const validation = validateRequired({ to: to[0] } as Record<string, unknown>, ['to']);
   if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
-  
+
+  const emailValidation = validateEmails(to);
+  if (!emailValidation.valid) {
+    return c.json({
+      name: 'ValidationError',
+      errors: emailValidation.errors.map(msg => ({ field: 'to', message: msg })),
+    }, 400);
+  }
+
   const newThread = await db.createThread({
     id: generateId('thr'),
     inboxId,
     subject: `Fwd: ${originalMessage.subject}`,
   });
-  
-  return c.json({ message_id: messageId, thread_id: newThread?.id }, 201);
+  const threadId = newThread!.id;
+
+  const messageDbId = generateId('msg');
+  // The original attachments travel with the forwarded copy; the request may
+  // add more of its own.
+  const copied = await copyAttachments(storage, originalMessage, messageDbId);
+  const extra = await storeAttachments(storage, messageDbId, body.attachments);
+  const attachments = [...copied.map(part => part.meta), ...extra];
+
+  const text = buildForwardedText(originalMessage, body.text ?? body.body);
+  const html = (body.html || originalMessage.extractedHtml)
+    ? buildForwardedHtml(originalMessage, body.html)
+    : undefined;
+
+  const subject = /^fwd?:/i.test(originalMessage.subject)
+    ? originalMessage.subject
+    : `Fwd: ${originalMessage.subject}`;
+  const messageIdNew = emailService.generateMessageId(inbox.domain);
+
+  const rawEmail = emailService.buildEmail({
+    from: inbox.email,
+    to,
+    subject,
+    text,
+    html,
+    attachments: [...copied.map(part => part.mime), ...sendAttachmentParts(body.attachments)],
+    messageId: messageIdNew,
+  });
+
+  const bodyR2Key = await storage.putMessageBody(messageIdNew, rawEmail);
+  const labels = body.labels || [SystemLabels.SENT];
+
+  const message = await db.createMessage({
+    id: messageDbId,
+    threadId,
+    inboxId,
+    messageId: messageIdNew,
+    from: inbox.email,
+    to,
+    subject,
+    bodyR2Key,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    extractedText: text,
+    extractedHtml: html,
+    labels,
+    direction: 'outbound',
+  });
+
+  const delivery = await sendOutboundEmail(c.env, {
+    from: inbox.email,
+    to,
+    subject,
+    text,
+    html,
+    raw: rawEmail,
+  });
+
+  return c.json(
+    { message_id: message?.id, thread_id: threadId, delivered: delivery.delivered },
+    201
+  );
 });
 
 // =============================================================================
@@ -709,6 +909,114 @@ async function storeAttachments(
     });
   }
   return stored;
+}
+
+// A recipient list that clients may send as one address or as several.
+function addressArray(value: string | string[] | undefined): string[] {
+  if (!value) return [];
+  const list = Array.isArray(value) ? value : [value];
+  return list.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+// Recipients of a reply-all: the original sender first, then every original
+// recipient, minus this inbox's own address and any duplicates. Addresses the
+// caller adds with `cc` join the cc list unless they are already recipients.
+function replyAllRecipients(
+  original: Message,
+  ownAddress: string,
+  extraCc: string[] = []
+): { to: string[]; cc: string[] } {
+  const emailService = new EmailService();
+  const seen = new Set<string>([ownAddress.trim().toLowerCase()]);
+  const to: string[] = [];
+  const cc: string[] = [];
+
+  const add = (list: string[], address: string) => {
+    const email = emailService.parseEmailAddress(address).email;
+    if (!email || seen.has(email)) return;
+    seen.add(email);
+    list.push(email);
+  };
+
+  add(to, original.from);
+  for (const address of original.to) add(to, address);
+  for (const address of original.cc ?? []) add(cc, address);
+  for (const address of extraCc) add(cc, address);
+
+  // A message this inbox sent to itself leaves To empty; the remaining
+  // participants become the primary recipients instead.
+  if (to.length === 0 && cc.length > 0) {
+    to.push(...cc);
+    cc.length = 0;
+  }
+
+  return { to, cc };
+}
+
+// Threading headers: the parent's References chain plus its own Message-ID.
+function threadReferences(original: Message): string[] | undefined {
+  const references = [...(original.references ?? [])];
+  if (!references.includes(original.messageId)) references.push(original.messageId);
+  return references.length > 0 ? references : undefined;
+}
+
+// Shape EmailService.buildEmail expects for an attachment part.
+type MimeAttachment = {
+  filename: string;
+  contentType: string;
+  content: string;
+  contentId?: string;
+  inline?: boolean;
+};
+
+// MIME parts for the attachments sent with the request, filtered and
+// sanitised exactly like the ones storeAttachments writes to the bucket.
+function sendAttachmentParts(attachments?: SendAttachment[]): MimeAttachment[] {
+  if (!attachments) return [];
+  return attachments
+    .filter(attachment => attachment.filename && attachment.content)
+    .map(attachment => ({
+      filename: sanitizeAttachmentFilename(attachment.filename),
+      contentType: attachment.contentType || 'application/octet-stream',
+      content: attachment.content,
+      inline: attachment.contentDisposition === 'inline',
+      contentId: attachment.contentId,
+    }));
+}
+
+// Copies the original message's attachment objects under the new message id
+// and returns their metadata together with the bytes for the MIME parts.
+// Objects that are no longer in the bucket are skipped: metadata without a
+// body would only produce a broken download.
+async function copyAttachments(
+  storage: ReturnType<typeof createStorage>,
+  original: Message,
+  newMessageId: string
+): Promise<Array<{ meta: Attachment; mime: MimeAttachment }>> {
+  const copied: Array<{ meta: Attachment; mime: MimeAttachment }> = [];
+
+  for (const attachment of original.attachments ?? []) {
+    const key = `attachments/${original.id}/${attachment.id}/${attachment.filename}`;
+    const object = await storage.getAttachment(key);
+    if (!object) continue;
+
+    const contentType = attachment.contentType || object.contentType;
+    await storage.putAttachment(newMessageId, attachment.id, attachment.filename, object.body, contentType);
+
+    const bytes = new Uint8Array(object.body);
+    copied.push({
+      meta: { ...attachment, contentType, size: bytes.byteLength },
+      mime: {
+        filename: attachment.filename,
+        contentType,
+        content: bytesToBase64(bytes),
+        inline: attachment.inline,
+        contentId: attachment.contentId,
+      },
+    });
+  }
+
+  return copied;
 }
 
 export default app;
