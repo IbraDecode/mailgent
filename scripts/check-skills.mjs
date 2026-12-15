@@ -6,6 +6,7 @@
 // exist. Run with `npm run check:skills`; CI runs it on every push.
 
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,8 +49,21 @@ function checkSkill(id, file) {
     errors.push(`${where}: description is too short to advertise the skill`);
   }
 
-  // Supporting files referenced as references/... or scripts/... must exist.
   const baseDir = statSync(file).isDirectory() ? file : dirname(file);
+
+  // Bundled scripts must at least parse.
+  const scriptsDir = join(baseDir, 'scripts');
+  if (existsSync(scriptsDir)) {
+    for (const file of readdirSync(scriptsDir).filter((f) => f.endsWith('.mjs') || f.endsWith('.js'))) {
+      try {
+        execFileSync(process.execPath, ['--check', join(scriptsDir, file)], { stdio: 'pipe' });
+      } catch (error) {
+        errors.push(`${where}: scripts/${file} fails node --check: ${String(error.stderr || error.message).trim()}`);
+      }
+    }
+  }
+
+  // Supporting files referenced as references/... or scripts/... must exist.
   for (const link of content.matchAll(/\((?:\.\/)?((?:references|scripts)\/[^)\s]+)\)/g)) {
     if (!existsSync(join(baseDir, link[1]))) {
       errors.push(`${where}: broken link to ${link[1]}`);

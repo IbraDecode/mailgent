@@ -17,7 +17,7 @@ tool using the exact ID:
 | Task | Skill ID |
 | --- | --- |
 | Changing code, fixing a bug, adding an endpoint, migration or test | `mailgent` |
-| Calling the API, writing a client, curl/fetch examples, webhooks | `mailgent-api` |
+| Needing an inbox, sending/receiving mail, verification codes, domain registration, client integration | `mailgent-agent` |
 | Deploying, production D1 migrations, secrets, Email Routing, incidents | `mailgent-deploy` |
 
 Load `mailgent` before editing files. Do **not** load `mailgent-deploy` for a

@@ -56,6 +56,6 @@ dikerjakan sendiri-sendiri.
 - [x] `npm audit` di CI; 0 kerentanan pada dependensi produksi (vitest sudah diperbarui karena advisory tinypool).
 - [x] E2E dengan `wrangler dev` di CI (miniflare) selain unit test
   (`npm run test:e2e`, D1 lokal di direktori sementara).
-- [x] Skill OpenCode untuk repo ini: `mailgent`, `mailgent-api`, `mailgent-deploy`
+- [x] Skill OpenCode untuk repo ini: `mailgent`, `mailgent-agent`, `mailgent-deploy`
   di `.opencode/skills/`, dipetakan di `AGENTS.md` dan divalidasi
   `npm run check:skills` di CI.

@@ -17,8 +17,9 @@ Metadata lives in D1; raw message bodies and attachments live in an
 S3-compatible bucket (Neon S3, not R2). Production:
 `https://mailgent.ibraramdan376.workers.dev`.
 
-Related skills: `mailgent-api` for calling a deployment, `mailgent-deploy` for
-production operations. Do not load those to change code.
+Related skills: `mailgent-agent` for using a deployment (inboxes, mail,
+domains), `mailgent-deploy` for production operations. Do not load those to
+change code.
 
 ## Non-negotiables
 

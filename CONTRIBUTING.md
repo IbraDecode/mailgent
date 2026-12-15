@@ -60,7 +60,7 @@ npm run typecheck && npm run lint && npm test
 
 This repository ships OpenCode agent definitions in `.opencode/agents/`
 (`reviewer`, `docs-writer`, `test-runner`) and task skills in
-`.opencode/skills/` (`mailgent`, `mailgent-api`, `mailgent-deploy`). See
+`.opencode/skills/` (`mailgent`, `mailgent-agent`, `mailgent-deploy`). See
 `AGENTS.md` for the skill table and project conventions, and
 `docs/opencode-skills.md` for how the skills are structured. Validate them with
 `npm run check:skills`.

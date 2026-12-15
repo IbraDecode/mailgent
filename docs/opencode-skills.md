@@ -11,7 +11,7 @@ available on demand.
 | Skill | Loaded when | Why separate |
 | --- | --- | --- |
 | `mailgent` | editing code, tests, migrations | the daily workflow; small enough to load for every change |
-| `mailgent-api` | calling the deployed API, client code, webhooks | consumers of the API do not need the source layout |
+| `mailgent-agent` | needing an inbox, sending/receiving mail, verification codes, domains, webhooks | consumers do not need the source layout; self-contained CLI |
 | `mailgent-deploy` | deploy, production migrations, secrets, incidents | production actions carry different rules and risk |
 
 Splitting by *task* (not by file) keeps each description precise, which is what
@@ -25,9 +25,12 @@ loaded for everything or be too vague to trigger.
 ├── mailgent/
 │   ├── SKILL.md                 # id: mailgent
 │   └── references/architecture.md
-├── mailgent-api/
-│   ├── SKILL.md                 # id: mailgent-api
-│   └── references/endpoints.md
+├── mailgent-agent/
+│   ├── SKILL.md                 # id: mailgent-agent
+│   ├── scripts/mailgent.mjs     # dependency-free CLI (Node 18+)
+│   └── references/
+│       ├── endpoints.md
+│       └── domain-setup.md
 └── mailgent-deploy/
     ├── SKILL.md                 # id: mailgent-deploy
     └── references/runbook.md
@@ -39,6 +42,15 @@ loaded for everything or be too vague to trigger.
 - `description` is the only text the model sees before loading, so it names the
   task, the stack and Indonesian trigger words.
 
+## Portable consumer skill
+
+`mailgent-agent` is self-contained: the CLI uses only Node built-ins and talks
+to any deployment over HTTP. Copy the whole directory to another project's
+`.opencode/skills/`, to `~/.config/opencode/skills/`, or to a machine's
+`~/.claude/skills/` (OpenCode reads that compatibility path too). It needs
+`MAILGENT_URL` (defaults to production) and `MAILGENT_API_KEY` or
+`MAILGENT_KEY_FILE`; nothing from this repository at runtime.
+
 ## Auto-discovery
 
 - `.opencode/skills/` is discovered automatically when OpenCode runs anywhere
@@ -46,7 +58,7 @@ loaded for everything or be too vague to trigger.
 - `AGENTS.md` is always in context and contains a task → skill table, so an
   agent knows which ID to load without guessing.
 - `scripts/check-skills.mjs` (`npm run check:skills`) validates frontmatter,
-  IDs, duplicate IDs and links to supporting files. CI runs it, so a broken
+  IDs, duplicate IDs, links to supporting files and that bundled scripts parse. CI runs it, so a broken
   skill fails the build instead of silently disappearing from the list.
 
 ## Adding a skill
