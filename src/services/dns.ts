@@ -66,17 +66,20 @@ export function domainDnsRecords(domain: Domain, dkimSelector = 'mailgent'): Dns
 // control over the domain.
 export async function checkDomainDns(
   domain: Domain
-): Promise<{ verified: boolean; reason: string }> {
+): Promise<
+  | { verified: true; reason: string; method: 'txt' | 'mx' }
+  | { verified: false; reason: string }
+> {
   const token = domain.verificationToken ?? '';
 
   const txt = await lookupDns(`_mailgent.${domain.name}`, 'TXT');
   if (token && txt.some((t) => t.includes(`mailgent-verify=${token}`))) {
-    return { verified: true, reason: 'ownership TXT record found' };
+    return { verified: true, reason: 'ownership TXT record found', method: 'txt' };
   }
 
   const mx = await lookupDns(domain.name, 'MX');
   if (mx.some((m) => m.includes('mx.cloudflare.net'))) {
-    return { verified: true, reason: 'Cloudflare Email Routing MX found' };
+    return { verified: true, reason: 'Cloudflare Email Routing MX found', method: 'mx' };
   }
 
   return {

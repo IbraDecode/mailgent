@@ -9,6 +9,7 @@ import { DatabaseService } from '../services/db';
 import { authMiddleware } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 import { domainDnsRecords, checkDomainDns } from '../services/dns';
+import { queueDomainVerified } from '../services/webhook';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -134,6 +135,13 @@ app.patch('/:id', async (c) => {
   }
 
   const domain = await db.updateDomain(id, { status: body.status, dkimPublicKey });
+
+  // Only a transition into `verified` is an event: re-patching an already
+  // verified domain (or touching its DKIM key) must not notify subscribers.
+  if (existing.status !== 'verified' && domain?.status === 'verified') {
+    await queueDomainVerified(c.env, db, domain, 'manual');
+  }
+
   return c.json(domain);
 });
 
@@ -211,12 +219,20 @@ app.post('/:id/verify', async (c) => {
     domain = (await db.ensureDomainVerificationToken(id))!;
   }
 
+  const wasVerified = domain.status === 'verified';
   const check = await checkDomainDns(domain);
   if (!check.verified) {
     return c.json({ name: 'Error', message: check.reason, verified: false }, 400);
   }
 
   const updated = await db.updateDomain(id, { status: 'verified' });
+
+  // The status transition is what subscribers react to, so a domain that was
+  // already verified and passes the check again stays quiet.
+  if (!wasVerified && updated) {
+    await queueDomainVerified(c.env, db, updated, check.method);
+  }
+
   return c.json({ verified: true, reason: check.reason, domain: updated });
 });
 

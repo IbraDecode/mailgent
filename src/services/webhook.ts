@@ -5,7 +5,7 @@
 // on every path.
 // ============================================================================
 
-import type { Env, Message, Webhook, WebhookPayload } from '../types';
+import type { Domain, Env, Message, Webhook, WebhookPayload } from '../types';
 import type { DatabaseService } from './db';
 import { signPayload } from '../lib/signature';
 import { generateId } from '../lib/idempotency';
@@ -157,4 +157,50 @@ export async function queueMessageSent(
       recipients: [...message.to, ...(message.cc ?? []), ...(message.bcc ?? [])],
     },
   });
+}
+
+// `domain.verified` for a domain that just became verified. The event is not
+// tied to an inbox, so it reaches every connected webhook that subscribed to
+// the type and is either unscoped (inbox_ids NULL - the deployment-wide
+// listener, same rule message.received uses) or pinned to an inbox on this
+// domain, which keeps a pinned webhook from hearing about another tenant's
+// domain. Failures are logged and never fail the request that verified the
+// domain.
+export async function queueDomainVerified(
+  env: Env,
+  db: DatabaseService,
+  domain: Domain,
+  method: 'txt' | 'mx' | 'manual'
+): Promise<number> {
+  const inboxIds = new Set(await db.listInboxIdsForDomain(domain.name));
+  const webhooks = await db.getConnectedWebhooks();
+
+  const payload: WebhookPayload = {
+    type: 'event',
+    eventType: 'domain.verified',
+    eventId: generateId('evt'),
+    domain: {
+      domain: domain.name,
+      domainId: domain.id,
+      status: domain.status,
+      verifiedAt: domain.verifiedAt ?? Date.now(),
+      method,
+    },
+  };
+
+  let queued = 0;
+  for (const webhook of webhooks) {
+    if (!webhook.eventTypes.includes('domain.verified')) continue;
+    const scope = webhook.inboxIds;
+    if (scope && scope.length > 0 && !scope.some((id) => inboxIds.has(id))) continue;
+
+    try {
+      await env.WEBHOOK_QUEUE.send({ webhookId: webhook.id, payload });
+      queued++;
+    } catch (error) {
+      console.error(`Failed to queue domain.verified for webhook ${webhook.id}:`, error);
+    }
+  }
+
+  return queued;
 }

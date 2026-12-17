@@ -304,6 +304,17 @@ export class DatabaseService {
     return Number((result as { count?: number } | null)?.count ?? 0);
   }
 
+  // Ids of every inbox on a domain, used to scope domain-level webhook events
+  // to the webhooks pinned to that domain's inboxes.
+  async listInboxIdsForDomain(domain: string) {
+    const results = await this.db
+      .prepare('SELECT id FROM inboxes WHERE domain = ?')
+      .bind(domain)
+      .all();
+
+    return results.results.map((r) => r.id as string);
+  }
+
   // =============================================================================
   // Threads
   // =============================================================================

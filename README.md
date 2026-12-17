@@ -241,19 +241,28 @@ Webhooks can subscribe to these event types:
 |-------|-------------|
 | `message.received` | New email received |
 | `message.received.spam` | Spam email received |
+| `message.received.blocked` | Email blocked before delivery |
+| `message.received.unauthenticated` | Email that failed authentication |
 | `message.sent` | Email successfully sent |
 | `message.delivered` | Email delivered confirmation |
 | `message.bounced` | Email bounced |
 | `message.complained` | Spam complaint |
+| `message.rejected` | Email rejected |
+| `domain.verified` | Domain became ready for mail |
 
-Two of them are emitted today: `message.received` when inbound mail is stored,
-and `message.sent` whenever an outbound send actually succeeds — `send`,
-`reply`, `reply-all`, `forward`, sending a draft and the scheduled cron. A
-message that is only stored (no `send_email` binding) or whose send fails
-produces no `message.sent`. Only webhooks subscribed to the event and scoped to
-the inbox are notified; outbound events travel through the `mailgent-webhooks`
-queue, so the API never waits on your endpoint and failures are retried with
-backoff by the queue consumer.
+Three of them are emitted today: `message.received` when inbound mail is
+stored; `message.sent` whenever an outbound send actually succeeds — `send`,
+`reply`, `reply-all`, `forward`, sending a draft and the scheduled cron (a
+message that is only stored, with no `send_email` binding, or whose send fails,
+produces no event); and `domain.verified` when a domain's status becomes
+`verified`, either because the DNS check passed (`POST /v0/domains/:id/verify`)
+or because an operator set `status: verified` over `PATCH`. Only webhooks
+subscribed to the event and scoped to the inbox are notified — for
+`domain.verified` that means a webhook with no inbox scope or one pinned to an
+inbox on that domain — and only a transition into `verified` emits the event,
+so re-verifying an already verified domain stays quiet. Events travel through
+the `mailgent-webhooks` queue, so the API never waits on your endpoint and
+failures are retried with backoff by the queue consumer.
 
 ### Reply Reconstruction
 

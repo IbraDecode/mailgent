@@ -64,6 +64,14 @@ dikerjakan sendiri-sendiri.
   event. Pengantrean tidak pernah menggagalkan request pengiriman, dan
   pengantrean lewat antrian membuat konsumen (retry + delivery log) dipakai di
   jalur keluar.
+- [x] Webhook `domain.verified`: status domain berubah menjadi `verified` —
+  lewat `POST /v0/domains/:id/verify` saat rekaman DNS cocok (TXT kepemilikan
+  atau MX Email Routing) maupun lewat `PATCH /v0/domains/:id` — mengantrekan
+  event ke `WEBHOOK_QUEUE` dengan payload `domain: { domain, domainId, status,
+  verifiedAt, method }`. Hanya transisi ke `verified` yang memancarkan event
+  (verifikasi ulang domain yang sudah `verified` diam); cakupan webhook tanpa
+  `inbox_ids` atau yang diikat ke inbox pada domain itu menerimanya, webhook
+  terputus dilewati, dan kegagalan queue dicatat tanpa menggagalkan request.
 
 ## Bug yang diketahui
 

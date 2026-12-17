@@ -398,9 +398,10 @@ export interface WebhookPayload {
     domain: string;
     domainId: string;
     status: string;
-    dkimVerified: boolean;
-    spfVerified: boolean;
-    dmarcVerified: boolean;
+    verifiedAt: number;
+    // How control over the domain was proven: the ownership TXT record, the
+    // Cloudflare Email Routing MX, or an operator setting the status directly.
+    method: 'txt' | 'mx' | 'manual';
   };
 }
 
