@@ -1,6 +1,6 @@
 // Drafts: creating with the `body` alias, sending without a request body and
 // rejecting a draft that has nothing to send.
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import app from '../../src/index';
 import { createTestEnv, seedApiKey, authHeader } from '../helpers/env';
 
@@ -76,6 +76,38 @@ describe('Drafts', () => {
     const messages = await request(env, `/v0/inboxes/${inboxId}/messages`, { headers });
     expect(messages.body.count).toBe(1);
     expect(messages.body.data[0].subject).toBe('Hello');
+  });
+
+  it('delivers a draft cc and bcc to the send_email binding', async () => {
+    const draft = await request(env, `/v0/inboxes/${inboxId}/drafts`, {
+      ...json({
+        to: ['user@example.org'],
+        cc: ['carol@example.net'],
+        bcc: 'dave@example.net',
+        subject: 'Copies',
+        text: 'hello',
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(draft.status).toBe(201);
+
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const sent = await request(env, `/v0/inboxes/${inboxId}/drafts/${draft.body.id}/send`, {
+      method: 'POST',
+      headers,
+    });
+
+    expect(sent.status).toBe(201);
+    expect(sent.body.delivered).toBe(true);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['user@example.org'],
+        cc: ['carol@example.net'],
+        bcc: ['dave@example.net'],
+      })
+    );
   });
 
   it('refuses to send a draft with no content', async () => {

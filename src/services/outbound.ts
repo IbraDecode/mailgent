@@ -9,9 +9,12 @@ import { signDkim } from './dkim';
 export interface OutboundEmail {
   from: string;
   to: string[];
-  // Reply-all and reply-with-cc recipients. Only the raw (DKIM) path carried
-  // them before, so a deployment without its own key silently dropped them.
+  // Reply-all and reply-with-cc recipients. Both the structured form and the
+  // raw (DKIM) form deliver them.
   cc?: string[];
+  // Blind copies never appear in the message itself, so they can only be
+  // carried by the envelope.
+  bcc?: string[];
   subject: string;
   text?: string;
   html?: string;
@@ -28,6 +31,23 @@ export interface OutboundResult {
 function domainOf(address: string): string {
   const at = address.lastIndexOf('@');
   return at > -1 ? address.slice(at + 1).toLowerCase() : '';
+}
+
+// Recipients of the SMTP envelope. To, Cc and Bcc all receive the message, so
+// all three belong here: the raw EmailMessage only carries an envelope, and a
+// Cc header inside the signed body does not by itself address anyone. The list
+// is deduplicated because the same address in To and Cc would otherwise be
+// delivered twice.
+function envelopeRecipients(email: OutboundEmail): string[] {
+  const seen = new Set<string>();
+  const recipients: string[] = [];
+  for (const address of [...email.to, ...(email.cc ?? []), ...(email.bcc ?? [])]) {
+    const key = address.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    recipients.push(address);
+  }
+  return recipients;
 }
 
 // Signs the raw message with the deployment's DKIM key. Returns undefined when
@@ -61,7 +81,11 @@ export async function sendOutboundEmail(
   try {
     const signed = await signRaw(env, email);
     if (signed) {
-      await binding.send(new EmailMessage(email.from, email.to.join(', '), signed));
+      // The envelope must address every recipient: the signed body's Cc header
+      // describes who was copied, it does not deliver to them.
+      await binding.send(
+        new EmailMessage(email.from, envelopeRecipients(email).join(', '), signed)
+      );
       return { delivered: true };
     }
 
@@ -69,6 +93,7 @@ export async function sendOutboundEmail(
       from: email.from,
       to: email.to,
       cc: email.cc,
+      bcc: email.bcc,
       subject: email.subject,
       text: email.text,
       html: email.html,

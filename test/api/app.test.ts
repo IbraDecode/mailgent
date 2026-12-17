@@ -1,6 +1,8 @@
 // Integration tests for the HTTP API routes, running the real Hono app
 // against a SQLite-backed D1 stub and an in-memory storage stub.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
+import { EmailMessage } from 'cloudflare:email';
 import app from '../../src/index';
 import { createTestEnv, seedApiKey, authHeader } from '../helpers/env';
 
@@ -261,6 +263,91 @@ describe('Messages API', () => {
     });
     expect(sent.status).toBe(201);
     expect(sent.body.delivered).toBe(false);
+  });
+
+  it('stores and delivers cc and bcc recipients', async () => {
+    const inbox = await createInbox();
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({
+        to: ['user@example.org'],
+        cc: 'carol@example.net',
+        bcc: ['dave@example.net'],
+        subject: 'Copies',
+        text: 'hello',
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['user@example.org'],
+        cc: ['carol@example.net'],
+        bcc: ['dave@example.net'],
+      })
+    );
+
+    const created = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}`, {
+      headers,
+    });
+    expect(created.body.cc).toEqual(['carol@example.net']);
+    expect(created.body.bcc).toEqual(['dave@example.net']);
+
+    // The Cc header is public, the Bcc one must never reach the message
+    const raw = await request(env, `/v0/inboxes/${inbox.id}/messages/${sent.body.message_id}/raw`, {
+      headers,
+    });
+    expect(raw.body.raw).toContain('Cc: carol@example.net');
+    expect(raw.body.raw).not.toContain('Bcc:');
+    expect(raw.body.raw).not.toContain('dave@example.net');
+  });
+
+  it('delivers cc and bcc through the envelope when the message is DKIM-signed', async () => {
+    const inbox = await createInbox();
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf-1' });
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+    (env as Record<string, unknown>).DKIM_PRIVATE_KEY = privateKey
+      .export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+
+    const sent = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({
+        to: ['user@example.org'],
+        cc: ['carol@example.net'],
+        bcc: ['dave@example.net'],
+        subject: 'Signed',
+        text: 'hello',
+      }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(sent.status).toBe(201);
+    expect(sent.body.delivered).toBe(true);
+
+    const message = send.mock.calls[0][0];
+    expect(message).toBeInstanceOf(EmailMessage);
+    expect(message.to).toBe('user@example.org, carol@example.net, dave@example.net');
+    expect(message.raw).toMatch(/^DKIM-Signature: /);
+  });
+
+  it('rejects a send whose cc or bcc is not an email address', async () => {
+    const inbox = await createInbox();
+
+    const badCc = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], cc: 'not-an-email', subject: 'Hi', text: 'x' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(badCc.status).toBe(400);
+    expect(badCc.body.errors[0].field).toBe('cc');
+
+    const badBcc = await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {
+      ...json({ to: ['user@example.org'], bcc: 'also-not-an-email', subject: 'Hi', text: 'x' }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+    });
+    expect(badBcc.status).toBe(400);
+    expect(badBcc.body.errors[0].field).toBe('bcc');
   });
 
   it('downloads an attachment from storage', async () => {

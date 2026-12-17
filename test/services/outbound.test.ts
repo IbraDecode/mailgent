@@ -72,6 +72,58 @@ describe('Outbound email', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ cc: ['carol@example.net'] }));
   });
 
+  it('keeps bcc recipients in the structured form', async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
+
+    await sendOutboundEmail(env({ SEND_EMAIL: { send } }), {
+      ...email,
+      bcc: ['dave@example.net'],
+    });
+
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ bcc: ['dave@example.net'] }));
+  });
+
+  it('addresses cc and bcc in the envelope of the signed raw message', async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
+    const envWithDkim = env({
+      SEND_EMAIL: { send },
+      DKIM_PRIVATE_KEY: privateKeyPem,
+      DKIM_SELECTOR: 'test',
+    });
+
+    const result = await sendOutboundEmail(envWithDkim, {
+      ...email,
+      cc: ['carol@example.net'],
+      bcc: ['dave@example.net'],
+    });
+
+    expect(result).toEqual({ delivered: true });
+    const sent = send.mock.calls[0][0];
+    // The envelope is what actually delivers; a Cc header in the signed body
+    // does not address anyone on its own.
+    expect(sent.to).toBe('user@example.org, carol@example.net, dave@example.net');
+    expect(sent.raw).toMatch(/^DKIM-Signature: /);
+    // Blind copies stay out of the message itself
+    expect(sent.raw).not.toContain('dave@example.net');
+  });
+
+  it('deduplicates a recipient that appears in both to and cc', async () => {
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
+    const envWithDkim = env({
+      SEND_EMAIL: { send },
+      DKIM_PRIVATE_KEY: privateKeyPem,
+      DKIM_SELECTOR: 'test',
+    });
+
+    await sendOutboundEmail(envWithDkim, {
+      ...email,
+      cc: ['USER@example.org', 'carol@example.net'],
+    });
+
+    const sent = send.mock.calls[0][0];
+    expect(sent.to).toBe('user@example.org, carol@example.net');
+  });
+
   it('sends a signed raw EmailMessage when DKIM is configured', async () => {
     const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
     const envWithDkim = env({

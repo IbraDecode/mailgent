@@ -11,7 +11,9 @@ export class EmailService {
     from: string;
     to: string[];
     cc?: string[];
-    bcc?: string[];
+    // No `bcc` here on purpose: a Bcc header would leak blind copies into the
+    // message, so bcc recipients are carried by the SMTP envelope only
+    // (see services/outbound.ts).
     subject: string;
     text?: string;
     html?: string;

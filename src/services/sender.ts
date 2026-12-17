@@ -34,7 +34,6 @@ export async function sendDraft(
     from: inbox.email,
     to,
     cc: draft.cc,
-    bcc: draft.bcc,
     subject: draft.subject || '',
     text: draft.text,
     html: draft.html,
@@ -67,6 +66,8 @@ export async function sendDraft(
   const delivery = await sendOutboundEmail(env, {
     from: inbox.email,
     to,
+    cc: draft.cc,
+    bcc: draft.bcc,
     subject: draft.subject || '',
     text: draft.text,
     html: draft.html,

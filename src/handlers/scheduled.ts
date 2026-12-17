@@ -69,6 +69,8 @@ export async function processScheduled(env: Env): Promise<ScheduledResult> {
       const delivery = await sendOutboundEmail(env, {
         from: inbox.email,
         to: message.to,
+        cc: message.cc,
+        bcc: message.bcc,
         subject: message.subject,
         text: message.extractedText,
         html: message.extractedHtml,

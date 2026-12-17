@@ -371,6 +371,18 @@ app.post('/:inboxId/messages/send', async (c) => {
       errors: emailValidation.errors.map(msg => ({ field: 'to', message: msg })) 
     }, 400);
   }
+
+  const cc = addressArray(body.cc);
+  const bcc = addressArray(body.bcc);
+  for (const [field, list] of [['cc', cc], ['bcc', bcc]] as const) {
+    const validation = validateEmails(list);
+    if (!validation.valid) {
+      return c.json({
+        name: 'ValidationError',
+        errors: validation.errors.map(msg => ({ field, message: msg })),
+      }, 400);
+    }
+  }
   
   if (!text && !body.html) {
     return c.json({ 
@@ -386,7 +398,7 @@ app.post('/:inboxId/messages/send', async (c) => {
   const rawEmail = emailService.buildEmail({
     from: inbox.email,
     to,
-    cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
+    cc: cc.length > 0 ? cc : undefined,
     subject: body.subject,
     text,
     html: body.html,
@@ -421,6 +433,8 @@ app.post('/:inboxId/messages/send', async (c) => {
     messageId,
     from: inbox.email,
     to,
+    cc: cc.length > 0 ? cc : undefined,
+    bcc: bcc.length > 0 ? bcc : undefined,
     subject: body.subject,
     bodyR2Key,
     attachments: storedAttachments.length > 0 ? storedAttachments : undefined,
@@ -439,6 +453,8 @@ app.post('/:inboxId/messages/send', async (c) => {
   const delivery = await sendOutboundEmail(c.env, {
     from: inbox.email,
     to,
+    cc: cc.length > 0 ? cc : undefined,
+    bcc: bcc.length > 0 ? bcc : undefined,
     subject: body.subject,
     text,
     html: body.html,

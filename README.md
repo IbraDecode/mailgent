@@ -167,6 +167,10 @@ attachments that still exist in the bucket (rebuilding the raw body from the
 extracted text otherwise), and skips messages already imported, so importing
 the same file twice is idempotent.
 
+`send` accepts `cc` and `bcc`; both are stored on the message and delivered.
+`bcc` is carried by the SMTP envelope only and never written into the message,
+so blind copies stay invisible to the other recipients.
+
 `reply`, `reply-all` and `forward` build, store and deliver the outgoing
 message like `send` does, returning `{ message_id, thread_id, delivered }`.
 `reply-all` addresses the original sender and every recipient except the

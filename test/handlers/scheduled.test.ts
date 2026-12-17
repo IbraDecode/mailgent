@@ -66,6 +66,36 @@ describe('Scheduled delivery', () => {
     expect(JSON.parse(String(row.rows[0].labels))).toContain('sent');
   });
 
+  it('delivers a scheduled message with its cc and bcc recipients', async () => {
+    const now = Date.now();
+    await env.DB._client.execute({
+      sql: `INSERT INTO threads (id, inbox_id, subject, last_message_at, created_at)
+            VALUES ('thr_sc', ?, 'SC', ?, ?)`,
+      args: [inboxId, now, now],
+    });
+    await env.DB._client.execute({
+      sql: `INSERT INTO messages (id, thread_id, inbox_id, message_id, from_, to_, cc, bcc, subject,
+              body_r2_key, labels, direction, scheduled_for, created_at, updated_at)
+            VALUES ('msg_sc', 'thr_sc', ?, '<m2@example.com>', 'agent@example.com', '["user@example.org"]',
+              '["carol@example.net"]', '["dave@example.net"]', 'Copied', 'messages/m2',
+              '["scheduled"]', 'outbound', ?, ?, ?)`,
+      args: [inboxId, now - 1000, now, now],
+    });
+    const send = vi.fn().mockResolvedValue({ messageId: 'cf' });
+    (env as Record<string, unknown>).SEND_EMAIL = { send };
+
+    const result = await processScheduled(env);
+
+    expect(result.messages).toBe(1);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: ['user@example.org'],
+        cc: ['carol@example.net'],
+        bcc: ['dave@example.net'],
+      })
+    );
+  });
+
   it('leaves a future scheduled message untouched', async () => {
     await insertScheduledMessage(Date.now() + 60 * 60 * 1000);
 

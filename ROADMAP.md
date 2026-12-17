@@ -14,12 +14,15 @@ dikerjakan sendiri-sendiri.
   punya Email Routing.
 - [x] **DNS & verifikasi domain**: endpoint record DNS (SPF/DMARC/verifikasi) dan
   verifikasi otomatis via DoH (TXT token atau MX Cloudflare).
-- **DKIM milik sendiri**: `src/services/dkim.ts` menandatangani MIME mentah
+- [x] **DKIM milik sendiri**: `src/services/dkim.ts` menandatangani MIME mentah
   (relaxed/relaxed, RSA-SHA256) dengan kunci `DKIM_PRIVATE_KEY` + `DKIM_SELECTOR`;
   outbound mengirim `EmailMessage` mentah lewat binding `send_email`, dan record
   TXT `v=DKIM1` tersedia lewat `GET /v0/domains/:id/dns` setelah public key
   didaftarkan (`PATCH /v0/domains/:id`). Tanpa kunci, tetap memakai DKIM
   Cloudflare. Buat kunci dengan `scripts/generate-dkim-key.mjs`.
+  Penerima `cc`/`bcc` ikut dimasukkan ke dalam envelope SMTP pada jalur bertanda
+  tangan (header `Cc` saja tidak mengalamatkan siapa pun), `bcc` tidak pernah
+  masuk ke pesan, dan `messages/send` menyimpan serta mengirimkan `cc`/`bcc`.
 
 ## Multi-tenancy & keamanan
 
