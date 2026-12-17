@@ -246,6 +246,15 @@ Webhooks can subscribe to these event types:
 | `message.bounced` | Email bounced |
 | `message.complained` | Spam complaint |
 
+Two of them are emitted today: `message.received` when inbound mail is stored,
+and `message.sent` whenever an outbound send actually succeeds — `send`,
+`reply`, `reply-all`, `forward`, sending a draft and the scheduled cron. A
+message that is only stored (no `send_email` binding) or whose send fails
+produces no `message.sent`. Only webhooks subscribed to the event and scoped to
+the inbox are notified; outbound events travel through the `mailgent-webhooks`
+queue, so the API never waits on your endpoint and failures are retried with
+backoff by the queue consumer.
+
 ### Reply Reconstruction
 
 Mailgent extracts the new reply content and strips quoted history from incoming emails, giving AI agents clean context without the noise of previous conversation threads.

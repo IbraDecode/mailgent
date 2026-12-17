@@ -7,6 +7,7 @@ import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
 import { sendDraft } from '../services/sender';
 import { sendOutboundEmail } from '../services/outbound';
+import { queueMessageSent } from '../services/webhook';
 import { createStorage } from '../services/storage';
 
 export interface ScheduledResult {
@@ -82,6 +83,7 @@ export async function processScheduled(env: Env): Promise<ScheduledResult> {
         throw new Error(delivery.reason);
       }
       await db.markMessageSent(message.id);
+      await queueMessageSent(env, db, message, delivery.delivered);
       return true;
     });
     if (outcome === 'sent') result.messages++;

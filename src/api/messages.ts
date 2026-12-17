@@ -7,6 +7,7 @@ import type { Attachment, Env, Message, SendAttachment, SendMessageRequest, Repl
 import { DatabaseService } from '../services/db';
 import { createStorage } from '../services/storage';
 import { sendOutboundEmail } from '../services/outbound';
+import { queueMessageSent } from '../services/webhook';
 import { EmailService } from '../services/email';
 import { reconstructReply, buildForwardedText, buildForwardedHtml } from '../services/quote';
 import { authMiddleware } from '../middleware/auth';
@@ -460,7 +461,8 @@ app.post('/:inboxId/messages/send', async (c) => {
     html: body.html,
     raw: rawEmail,
   });
-  
+  await queueMessageSent(c.env, db, message, delivery.delivered);
+
   return c.json(
     { message_id: message?.id, thread_id: threadId, delivered: delivery.delivered },
     201
@@ -561,6 +563,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     html: body.html,
     raw: rawEmail,
   });
+  await queueMessageSent(c.env, db, message, delivery.delivered);
 
   return c.json(
     { message_id: message?.id, thread_id: originalMessage.threadId, delivered: delivery.delivered },
@@ -678,6 +681,7 @@ app.post('/:inboxId/messages/:messageId/reply-all', async (c) => {
     html: body.html,
     raw: rawEmail,
   });
+  await queueMessageSent(c.env, db, message, delivery.delivered);
 
   return c.json(
     { message_id: message?.id, thread_id: originalMessage.threadId, delivered: delivery.delivered },
@@ -785,6 +789,7 @@ app.post('/:inboxId/messages/:messageId/forward', async (c) => {
     html,
     raw: rawEmail,
   });
+  await queueMessageSent(c.env, db, message, delivery.delivered);
 
   return c.json(
     { message_id: message?.id, thread_id: threadId, delivered: delivery.delivered },

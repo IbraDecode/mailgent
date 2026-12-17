@@ -7,6 +7,7 @@ import { DatabaseService } from './db';
 import { EmailService } from './email';
 import { createStorage } from './storage';
 import { sendOutboundEmail } from './outbound';
+import { queueMessageSent } from './webhook';
 import { generateId } from '../lib/idempotency';
 import { SystemLabels } from '../types';
 
@@ -73,6 +74,7 @@ export async function sendDraft(
     html: draft.html,
     raw: rawEmail,
   });
+  await queueMessageSent(env, db, message, delivery.delivered);
 
   return { messageId: message?.id, threadId, delivered: delivery.delivered };
 }

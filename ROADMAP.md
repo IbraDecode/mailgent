@@ -55,6 +55,15 @@ dikerjakan sendiri-sendiri.
 - [x] Webhook: retry dengan backoff, event delivery log, signing yang konsisten
   (`src/lib/signature.ts` dipakai semua jalur pengiriman, termasuk inbound).
 - [x] Export/import mailbox (JSONL lewat `/messages/export` dan `/messages/import`).
+- [x] Webhook `message.sent`: setiap pengiriman keluar yang berhasil (`send`,
+  `reply`, `reply-all`, `forward`, kirim draft, dan scheduled send) mengantrekan
+  event `message.sent` ke `WEBHOOK_QUEUE` untuk webhook yang berlangganan pada
+  inbox tersebut, dengan payload `send: { inboxId, threadId, messageId,
+  timestamp, recipients }` (termasuk `cc`/`bcc`); pesan yang hanya disimpan
+  (tanpa binding `send_email`) atau yang pengirimannya gagal tidak menghasilkan
+  event. Pengantrean tidak pernah menggagalkan request pengiriman, dan
+  pengantrean lewat antrian membuat konsumen (retry + delivery log) dipakai di
+  jalur keluar.
 
 ## Bug yang diketahui
 

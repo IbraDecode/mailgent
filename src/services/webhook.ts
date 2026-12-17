@@ -5,7 +5,7 @@
 // on every path.
 // ============================================================================
 
-import type { Webhook, WebhookPayload } from '../types';
+import type { Env, Message, Webhook, WebhookPayload } from '../types';
 import type { DatabaseService } from './db';
 import { signPayload } from '../lib/signature';
 import { generateId } from '../lib/idempotency';
@@ -102,4 +102,59 @@ export async function dispatchWebhook(
 
     return { webhookId: webhook.id, delivered: false, error: errorMessage };
   }
+}
+
+// Queue an event for every connected webhook that subscribed to it on this
+// inbox. Delivery happens in the queue consumer, so the caller (an API request
+// or the cron) never waits for the subscriber's endpoint and inherits the
+// queue's retry/backoff and dead-letter policy. Returns how many webhooks got
+// the event.
+export async function queueInboxEvent(
+  env: Env,
+  db: DatabaseService,
+  inboxId: string,
+  payload: WebhookPayload
+): Promise<number> {
+  const webhooks = await db.getConnectedWebhooks(inboxId);
+  let queued = 0;
+
+  for (const webhook of webhooks) {
+    if (!webhook.eventTypes.includes(payload.eventType)) continue;
+    try {
+      await env.WEBHOOK_QUEUE.send({ webhookId: webhook.id, payload });
+      queued++;
+    } catch (error) {
+      // A queue hiccup must never fail the request that produced the event.
+      console.error(`Failed to queue ${payload.eventType} for webhook ${webhook.id}:`, error);
+    }
+  }
+
+  return queued;
+}
+
+// `message.sent` for a message that actually left the deployment. The caller
+// passes its delivery result, so a message that was only stored (no send_email
+// binding) or whose send failed produces no event at all.
+export async function queueMessageSent(
+  env: Env,
+  db: DatabaseService,
+  message: Message | null,
+  delivered: boolean
+): Promise<number> {
+  if (!delivered || !message) return 0;
+
+  return queueInboxEvent(env, db, message.inboxId, {
+    type: 'event',
+    eventType: 'message.sent',
+    eventId: generateId('evt'),
+    message,
+    send: {
+      inboxId: message.inboxId,
+      threadId: message.threadId,
+      messageId: message.id,
+      timestamp: new Date().toISOString(),
+      // Everyone the envelope addressed, not just the public To header.
+      recipients: [...message.to, ...(message.cc ?? []), ...(message.bcc ?? [])],
+    },
+  });
 }
