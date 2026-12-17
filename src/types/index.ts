@@ -224,6 +224,10 @@ export interface Attachment {
 }
 
 export interface SendAttachment {
+  // Stable handle so a client can address one attachment of a draft; assigned
+  // by the server when a draft is created or updated. Message sends ignore it
+  // and mint their own ids for the bucket.
+  id?: string;
   filename: string;
   contentType: string;
   contentDisposition?: 'inline' | 'attachment';

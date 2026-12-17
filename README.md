@@ -206,6 +206,7 @@ the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
 |--------|------|---------|
 | `GET` | `/v0/inboxes/:id/drafts` | List drafts |
 | `POST` | `/v0/inboxes/:id/drafts` | Create draft |
+| `GET` | `/v0/inboxes/:id/drafts/:id/attachments/:id` | Download a draft attachment (by id or filename) |
 | `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft (no request body needed) |
 
 Drafts and messages accept `body` as an alias for `text`. Sending a draft that

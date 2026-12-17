@@ -43,6 +43,11 @@ dikerjakan sendiri-sendiri.
 - [x] Lampiran penuh: isi lampiran inbound dan outbound disimpan ke bucket dengan
   metadata asli (nama, tipe, ukuran), bisa diunduh langsung atau lewat signed URL
   (`/v0/inboxes/:id/messages/:msgId/attachments/:attId/url`).
+- [x] Lampiran draft: `GET /v0/inboxes/:id/drafts/:draftId/attachments/:attId`
+  mengunduh isi lampiran draft (konten draft disimpan inline sebagai base64,
+  jadi tanpa putaran bucket). Setiap lampiran kini punya `id` yang dibuat
+  server saat create/update dan dipertahankan saat PATCH; unduhan jatuh ke
+  nama berkas untuk draft yang tersimpan sebelum ada `id`.
 - [x] Scheduled send: worker cron memproses `scheduled_for`. Kegagalan
   pengiriman dicatat di tabel `scheduled_failures` (attempt, error, waktu retry)
   dan dicoba ulang dengan backoff eksponensial (maks 1 jam, 8 percobaan);

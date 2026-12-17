@@ -8,6 +8,11 @@ import { DatabaseService } from '../services/db';
 import { sendDraft } from '../services/sender';
 import { authMiddleware } from '../middleware/auth';
 import { generateId, parseDate, validateEmails } from '../lib/idempotency';
+import {
+  assignAttachmentIds,
+  base64ToBytes,
+  sanitizeAttachmentFilename,
+} from '../lib/attachments';
 import { SystemLabels } from '../types';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -100,7 +105,7 @@ app.post('/:inboxId/drafts', async (c) => {
     subject: body.subject,
     text: body.text ?? body.body,
     html: body.html,
-    attachments: body.attachments,
+    attachments: body.attachments ? assignAttachmentIds(body.attachments) : undefined,
     headers: body.headers,
     sendAt,
     labels,
@@ -135,6 +140,7 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
     to: body.to ? (Array.isArray(body.to) ? body.to : [body.to]) : undefined,
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     bcc: body.bcc ? (Array.isArray(body.bcc) ? body.bcc : [body.bcc]) : undefined,
+    attachments: body.attachments ? assignAttachmentIds(body.attachments) : undefined,
     sendAt,
   });
   
@@ -210,18 +216,35 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
 
 app.get('/:inboxId/drafts/:draftId/attachments/:attachmentId', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const { inboxId, draftId, attachmentId: _attachmentId } = c.req.param();
+  const { inboxId, draftId, attachmentId } = c.req.param();
   
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Draft not found' }, 404);
   }
   
-  if (!draft.attachments) {
+  const attachments = draft.attachments ?? [];
+  // Prefer the stable id; fall back to the filename so drafts written before
+  // ids existed (or a client that only knows the name) still download.
+  const attachment =
+    attachments.find((a) => a.id === attachmentId) ??
+    attachments.find((a) => a.filename === attachmentId);
+  
+  if (!attachment || !attachment.content) {
     return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
   }
   
-  return c.json({ name: 'Error', message: 'Attachment download not implemented yet' }, 501);
+  // Draft attachments are stored inline as base64, so no bucket round-trip:
+  // decode and stream the bytes straight back.
+  const bytes = base64ToBytes(attachment.content);
+  const disposition = attachment.contentDisposition === 'inline' ? 'inline' : 'attachment';
+  const filename = sanitizeAttachmentFilename(attachment.filename || 'attachment.bin');
+  
+  return c.body(bytes, 200, {
+    'Content-Type': attachment.contentType || 'application/octet-stream',
+    'Content-Disposition': `${disposition}; filename="${filename}"`,
+    'Content-Length': String(bytes.byteLength),
+  });
 });
 
 export default app;
