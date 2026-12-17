@@ -4,7 +4,11 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Hono } from 'hono';
-import type { Env } from '../src/types';
+import type { Env } from '../../src/types';
+import { isValidEmail, parsePagination } from '../../src/lib/idempotency';
+import { signPayload } from '../../src/lib/signature';
+import { EmailService } from '../../src/services/email';
+import { stripQuotedBlocks, quoteText, reconstructReply } from '../../src/services/quote';
 
 // Mock D1Database
 const createMockD1 = (data: Record<string, any[]>) => ({
@@ -49,7 +53,6 @@ describe('Inboxes API', () => {
 
     it('should validate email format', () => {
       // Import validation function
-      const { isValidEmail } = require('../src/lib/idempotency');
       
       expect(isValidEmail('test@example.com')).toBe(true);
       expect(isValidEmail('invalid-email')).toBe(false);
@@ -59,16 +62,16 @@ describe('Inboxes API', () => {
 
   describe('Pagination', () => {
     it('should parse pagination parameters', () => {
-      const { parsePagination } = require('../src/lib/idempotency');
-      
       const mockContext = {
-        query: (key: string) => {
-          const queries: Record<string, string> = {
-            limit: '50',
-            page_token: 'abc123',
-            ascending: 'true',
-          };
-          return queries[key];
+        req: {
+          query: (key: string) => {
+            const queries: Record<string, string> = {
+              limit: '50',
+              page_token: 'abc123',
+              ascending: 'true',
+            };
+            return queries[key];
+          },
         },
       } as any;
       
@@ -80,11 +83,9 @@ describe('Inboxes API', () => {
     });
 
     it('should enforce max limit of 100', () => {
-      const { parsePagination } = require('../src/lib/idempotency');
-      
       const mockContext = {
-        query: (key: string) => {
-          return key === 'limit' ? '500' : undefined;
+        req: {
+          query: (key: string) => (key === 'limit' ? '500' : undefined),
         },
       } as any;
       
@@ -94,10 +95,8 @@ describe('Inboxes API', () => {
     });
 
     it('should default to 20 items', () => {
-      const { parsePagination } = require('../src/lib/idempotency');
-      
       const mockContext = {
-        query: () => undefined,
+        req: { query: () => undefined },
       } as any;
       
       const result = parsePagination(mockContext);
@@ -110,7 +109,6 @@ describe('Inboxes API', () => {
 describe('Email Service', () => {
   describe('Email Parsing', () => {
     it('should parse email addresses correctly', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       const result1 = emailService.parseEmailAddress('user@example.com');
@@ -127,7 +125,6 @@ describe('Email Service', () => {
     });
 
     it('should validate email format', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       expect(emailService.isValidEmail('test@example.com')).toBe(true);
@@ -137,7 +134,6 @@ describe('Email Service', () => {
     });
 
     it('should extract domain from email', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       expect(emailService.extractDomain('user@example.com')).toBe('example.com');
@@ -145,7 +141,6 @@ describe('Email Service', () => {
     });
 
     it('should extract username from email', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       expect(emailService.extractUsername('user@example.com')).toBe('user');
@@ -155,7 +150,6 @@ describe('Email Service', () => {
 
   describe('Message Building', () => {
     it('should build basic email', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       const email = emailService.buildEmail({
@@ -173,7 +167,6 @@ describe('Email Service', () => {
     });
 
     it('should build email with CC', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       const email = emailService.buildEmail({
@@ -188,7 +181,6 @@ describe('Email Service', () => {
     });
 
     it('should build multipart email with text and html', () => {
-      const { EmailService } = require('../src/services/email');
       const emailService = new EmailService();
       
       const email = emailService.buildEmail({
@@ -207,7 +199,6 @@ describe('Email Service', () => {
 });
 
 describe('Quote Service', () => {
-  const { stripQuotedBlocks, quoteText, reconstructReply } = require('../src/services/quote');
 
   describe('stripQuotedBlocks', () => {
     it('should remove quoted lines', () => {
@@ -289,7 +280,6 @@ Sender Name`;
 
 describe('Signature', () => {
   it('should generate consistent signatures', async () => {
-    const { signPayload } = require('../src/lib/signature');
     
     const payload = '{"test": "data"}';
     const secret = 'test-secret';
@@ -301,7 +291,6 @@ describe('Signature', () => {
   });
 
   it('should generate different signatures for different payloads', async () => {
-    const { signPayload } = require('../src/lib/signature');
     
     const sig1 = await signPayload('payload1', 'secret');
     const sig2 = await signPayload('payload2', 'secret');
@@ -310,10 +299,9 @@ describe('Signature', () => {
   });
 
   it('should include v1 prefix in signature', async () => {
-    const { signPayload } = require('../src/lib/signature');
     
     const sig = await signPayload('test', 'secret');
     
-    expect(sig.startsWith('v1=')).toBe(true);
+    expect(sig).toMatch(/^t=\d+,v1=[0-9a-f]+$/);
   });
 });

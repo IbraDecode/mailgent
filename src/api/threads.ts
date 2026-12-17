@@ -5,8 +5,9 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { parsePagination } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -14,27 +15,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Threads
@@ -45,11 +26,18 @@ app.get('/:inboxId/threads', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
-  const { limit, ascending } = parsePagination(c);
-  const result = await db.listThreads(inboxId, { limit, ascending });
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
+  const result = await db.listThreads(inboxId, { limit, ascending, cursor });
   
   return c.json({
     count: result.data.length,
@@ -71,7 +59,7 @@ app.get('/:inboxId/threads/search', async (c) => {
   
   if (!query) return c.json({ name: 'Error', message: 'Query parameter q is required' }, 400);
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
@@ -92,7 +80,7 @@ app.get('/:inboxId/threads/:threadId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, threadId } = c.req.param();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const thread = await db.getThread(threadId);
@@ -114,6 +102,9 @@ app.patch('/:inboxId/threads/:threadId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, threadId } = c.req.param();
   const body = await c.req.json<{ addLabels?: string[]; removeLabels?: string[] }>();
+  
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const thread = await db.getThread(threadId);
   if (!thread || thread.inboxId !== inboxId) {
@@ -137,6 +128,9 @@ app.delete('/:inboxId/threads/:threadId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, threadId } = c.req.param();
   const permanent = c.req.query('permanent') === 'true';
+  
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const thread = await db.getThread(threadId);
   if (!thread || thread.inboxId !== inboxId) {
@@ -162,7 +156,7 @@ app.get('/:inboxId/threads/:threadId/attachments/:attachmentId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, threadId, attachmentId } = c.req.param();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const thread = await db.getThread(threadId);

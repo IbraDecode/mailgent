@@ -5,8 +5,9 @@
 import { Hono } from 'hono';
 import type { Env, CreateInboxRequest, UpdateInboxRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -14,36 +15,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-
-  if (!apiKey) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'API key required' });
-    return;
-  }
-
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Inboxes
@@ -52,8 +24,15 @@ app.use('/*', async (c, next): Promise<void> => {
 
 app.get('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const { limit, ascending } = parsePagination(c);
-  const result = await db.listInboxes(limit, ascending);
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
+  const result = await db.listInboxes(limit, ascending, organizationOf(c), cursor);
   
   return c.json({
     count: result.data.length,
@@ -78,8 +57,19 @@ app.post('/', async (c) => {
     return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   }
   
-  // Default domain (could be configurable)
-  const domain = body.domain || 'mailgent.local';
+  // Default domain (could be configurable). A non-default domain must be
+  // registered and verified first.
+  const domain = (body.domain || 'mailgent.local').toLowerCase();
+
+  if (domain !== 'mailgent.local') {
+    const registered = await db.getDomainByName(domain, organizationOf(c));
+    if (!registered || registered.status !== 'verified') {
+      return c.json(
+        { name: 'Error', message: `Domain ${domain} is not registered or not verified` },
+        400
+      );
+    }
+  }
   
   // Check if inbox already exists
   const existing = await db.getInboxByEmail(body.username, domain);
@@ -94,6 +84,7 @@ app.post('/', async (c) => {
     domain: domain.toLowerCase(),
     displayName: body.displayName,
     clientId: body.clientId,
+    organizationId: organizationOf(c),
   });
   
   return c.json(inbox, 201);
@@ -107,7 +98,7 @@ app.post('/', async (c) => {
 app.get('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
-  const inbox = await db.getInbox(id);
+  const inbox = await db.getInbox(id, organizationOf(c));
   
   if (!inbox) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
@@ -126,7 +117,7 @@ app.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json<UpdateInboxRequest>();
   
-  const existing = await db.getInbox(id);
+  const existing = await db.getInbox(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   }
@@ -148,7 +139,7 @@ app.delete('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
   
-  const existing = await db.getInbox(id);
+  const existing = await db.getInbox(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   }

@@ -139,6 +139,31 @@ yourdomain.com  MX  mail.yourdomain.com
 mail.yourdomain.com  CNAME  YOUR_WORKER.workers.dev
 ```
 
+### 4.3 Own DKIM key (optional)
+
+Outbound mail is signed by Cloudflare Email Routing by default. To sign it with
+your own key instead:
+
+1. Generate a key pair (it only prints values, nothing is written):
+
+   ```bash
+   node scripts/generate-dkim-key.mjs mailgent yourdomain.com
+   ```
+
+2. Store the private key as a secret and set the selector:
+
+   ```bash
+   wrangler secret put DKIM_PRIVATE_KEY
+   # [vars] DKIM_SELECTOR = "mailgent"   (this is the default)
+   ```
+
+3. Publish the printed TXT record at `mailgent._domainkey.yourdomain.com`.
+4. Register the public key on the domain:
+   `PATCH /v0/domains/:id` with `{ "dkimPublicKey": "..." }`.
+   `GET /v0/domains/:id/dns` then lists the DKIM record.
+
+Without `DKIM_PRIVATE_KEY` the worker keeps using Cloudflare's DKIM.
+
 ---
 
 ## 5. Deploy

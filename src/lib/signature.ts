@@ -53,16 +53,19 @@ export async function verifySignature(
   
   const timestamp = parseInt(timestampPart.slice(2), 10);
   const expectedSig = signaturePart.slice(3);
-  
+
+  if (!Number.isFinite(timestamp) || !expectedSig) {
+    return false;
+  }
+
   // Check timestamp tolerance
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - timestamp) > tolerance) {
     return false;
   }
-  
-  // Verify signature
-  const ts = timestamp;
-  const signatureInput = `${ts}.${payload}`;
+
+  // Verify signature over the exact string the signer produced
+  const signatureInput = `${timestamp}.${payload}`;
   
   const encoder = new TextEncoder();
   const keyData = encoder.encode(secret);

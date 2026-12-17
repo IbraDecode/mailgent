@@ -5,9 +5,14 @@
 import { Hono } from 'hono';
 import type { Env, CreateDraftRequest, UpdateDraftRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { EmailService } from '../services/email';
-import { hashApiKey } from '../middleware/auth';
+import { sendDraft } from '../services/sender';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parseDate, validateEmails } from '../lib/idempotency';
+import {
+  assignAttachmentIds,
+  base64ToBytes,
+  sanitizeAttachmentFilename,
+} from '../lib/attachments';
 import { SystemLabels } from '../types';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -16,27 +21,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Drafts
@@ -47,7 +32,7 @@ app.get('/:inboxId/drafts', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
@@ -65,7 +50,7 @@ app.get('/:inboxId/drafts/:draftId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId } = c.req.param();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const draft = await db.getDraft(draftId);
@@ -86,7 +71,7 @@ app.post('/:inboxId/drafts', async (c) => {
   const inboxId = c.req.param('inboxId');
   const body = await c.req.json<CreateDraftRequest>();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   if (body.to) {
@@ -118,9 +103,9 @@ app.post('/:inboxId/drafts', async (c) => {
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     bcc: body.bcc ? (Array.isArray(body.bcc) ? body.bcc : [body.bcc]) : undefined,
     subject: body.subject,
-    text: body.text,
+    text: body.text ?? body.body,
     html: body.html,
-    attachments: body.attachments,
+    attachments: body.attachments ? assignAttachmentIds(body.attachments) : undefined,
     headers: body.headers,
     sendAt,
     labels,
@@ -139,6 +124,9 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
   const { inboxId, draftId } = c.req.param();
   const body = await c.req.json<UpdateDraftRequest>();
   
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Draft not found' }, 404);
@@ -151,9 +139,11 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
   
   const updated = await db.updateDraft(draftId, {
     ...body,
+    text: body.text ?? body.body,
     to: body.to ? (Array.isArray(body.to) ? body.to : [body.to]) : undefined,
     cc: body.cc ? (Array.isArray(body.cc) ? body.cc : [body.cc]) : undefined,
     bcc: body.bcc ? (Array.isArray(body.bcc) ? body.bcc : [body.bcc]) : undefined,
+    attachments: body.attachments ? assignAttachmentIds(body.attachments) : undefined,
     sendAt,
   });
   
@@ -168,6 +158,9 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
 app.delete('/:inboxId/drafts/:draftId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
@@ -186,11 +179,11 @@ app.delete('/:inboxId/drafts/:draftId', async (c) => {
 
 app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const emailService = new EmailService();
   const { inboxId, draftId } = c.req.param();
-  const body = await c.req.json<{ to?: string | string[] } | undefined>();
-  
-  const inbox = await db.getInbox(inboxId);
+  // The body is optional: a draft can be sent as-is
+  const body = await c.req.json<{ to?: string | string[] } | undefined>().catch(() => undefined);
+
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const draft = await db.getDraft(draftId);
@@ -206,45 +199,20 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   if (!to || to.length === 0) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'to', message: 'Recipients required' }] }, 400);
   }
+
+  if (!draft.text && !draft.html && !(draft.attachments && draft.attachments.length > 0)) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'body', message: 'Draft has no text, html or attachments to send' }] },
+      400
+    );
+  }
+
+  const result = await sendDraft(c.env, db, inbox, draft, to);
   
-  const threadId = generateId('thr');
-  const messageId = emailService.generateMessageId(inbox.domain);
-  
-  const rawEmail = emailService.buildEmail({
-    from: inbox.email,
-    to,
-    cc: draft.cc,
-    bcc: draft.bcc,
-    subject: draft.subject || '',
-    text: draft.text,
-    html: draft.html,
-    attachments: draft.attachments,
-    headers: draft.headers,
-    messageId,
-  });
-  
-  void rawEmail;
-  
-  const message = await db.createMessage({
-    id: generateId('msg'),
-    threadId,
-    inboxId,
-    messageId,
-    from: inbox.email,
-    to,
-    cc: draft.cc,
-    subject: draft.subject || '',
-    bodyR2Key: `messages/${messageId}`,
-    extractedText: draft.text,
-    extractedHtml: draft.html,
-    labels: [SystemLabels.SENT],
-    direction: 'outbound',
-    draftId,
-  });
-  
-  await db.deleteDraft(draftId);
-  
-  return c.json({ message_id: message?.id, thread_id: threadId }, 201);
+  return c.json(
+    { message_id: result.messageId, thread_id: result.threadId, delivered: result.delivered },
+    201
+  );
 });
 
 // =============================================================================
@@ -254,18 +222,38 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
 
 app.get('/:inboxId/drafts/:draftId/attachments/:attachmentId', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const { inboxId, draftId, attachmentId: _attachmentId } = c.req.param();
+  const { inboxId, draftId, attachmentId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Draft not found' }, 404);
   }
   
-  if (!draft.attachments) {
+  const attachments = draft.attachments ?? [];
+  // Prefer the stable id; fall back to the filename so drafts written before
+  // ids existed (or a client that only knows the name) still download.
+  const attachment =
+    attachments.find((a) => a.id === attachmentId) ??
+    attachments.find((a) => a.filename === attachmentId);
+  
+  if (!attachment || !attachment.content) {
     return c.json({ name: 'Error', message: 'Attachment not found' }, 404);
   }
   
-  return c.json({ name: 'Error', message: 'Attachment download not implemented yet' }, 501);
+  // Draft attachments are stored inline as base64, so no bucket round-trip:
+  // decode and stream the bytes straight back.
+  const bytes = base64ToBytes(attachment.content);
+  const disposition = attachment.contentDisposition === 'inline' ? 'inline' : 'attachment';
+  const filename = sanitizeAttachmentFilename(attachment.filename || 'attachment.bin');
+  
+  return c.body(bytes, 200, {
+    'Content-Type': attachment.contentType || 'application/octet-stream',
+    'Content-Disposition': `${disposition}; filename="${filename}"`,
+    'Content-Length': String(bytes.byteLength),
+  });
 });
 
 export default app;

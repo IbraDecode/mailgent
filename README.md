@@ -106,6 +106,34 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 
 > **Note**: API keys are only shown once at creation. Store them securely!
 
+### Pagination
+
+List endpoints (`/v0/inboxes`, `/v0/inboxes/:id/messages`,
+`/v0/inboxes/:id/threads` and the results of a saved search) return
+`next_page_token` whenever more rows exist. Send it back as `page_token` to
+fetch the following page:
+
+```bash
+curl -H "Authorization: Bearer $KEY" \
+  'https://your-worker.workers.dev/v0/inboxes?limit=20&page_token=...'
+```
+
+The token is an opaque keyset cursor over the list's sort order (ties broken by
+id), so pages never overlap or skip rows even when several rows share a
+timestamp. `limit` caps at 100, `ascending=true` reverses the order, and a
+malformed token is answered with `400` instead of silently restarting at page
+one.
+
+### Inbound email
+
+`POST /inbound` accepts a raw RFC 822 message. When the deployment sets
+`INBOUND_SIGNING_SECRET`, the request must include an `Mgent-Signature` header
+(`t=<timestamp>,v1=<hex>`, an HMAC-SHA256 of `<timestamp>.<raw body>`) and
+unsigned, tampered or expired signatures get a `401`. Without the secret the
+endpoint is open, so set it whenever `/inbound` is reachable from the internet.
+Cloudflare Email Routing deliveries through the worker's `email()` handler are
+already authenticated by Cloudflare and do not need a signature.
+
 ### Inboxes
 
 | Method | Path | Purpose |
@@ -115,6 +143,18 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `GET` | `/v0/inboxes/:id` | Get inbox details |
 | `PATCH` | `/v0/inboxes/:id` | Update inbox |
 | `DELETE` | `/v0/inboxes/:id` | Delete inbox |
+
+### Domains
+
+A non-default inbox domain must be registered and verified first.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/domains` | List domains |
+| `POST` | `/v0/domains` | Register a domain |
+| `GET` | `/v0/domains/:id` | Get domain details |
+| `PATCH` | `/v0/domains/:id` | Update status (`pending`, `verified`, `disabled`) |
+| `DELETE` | `/v0/domains/:id` | Delete a domain (409 while inboxes use it) |
 
 ### Messages
 
@@ -128,7 +168,46 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `POST` | `/v0/inboxes/:id/messages/:msgId/forward` | Forward message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId` | Get message |
 | `GET` | `/v0/inboxes/:id/messages/:msgId/raw` | Get raw email |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId` | Download an attachment |
+| `GET` | `/v0/inboxes/:id/messages/:msgId/attachments/:attId/url` | Pre-signed attachment URL (`expires_in`, default 3600s) |
+| `GET` | `/v0/inboxes/:id/messages/export` | Export the mailbox as JSONL |
+| `POST` | `/v0/inboxes/:id/messages/import` | Import a mailbox from JSONL |
 | `DELETE` | `/v0/inboxes/:id/messages/:msgId` | Delete message |
+
+`GET /v0/inboxes/:id/messages` accepts advanced filters (repeatable or
+comma-separated): `labels` (all must match), `from`, `to`, `subject`,
+`before`/`after` (ISO date or epoch ms), `thread_id`, and `q` to combine a
+full-text query with the filters.
+
+The export endpoint returns one message per line, oldest first. Import accepts
+that JSONL, keeps thread grouping and re-links replies, copies bodies and
+attachments that still exist in the bucket (rebuilding the raw body from the
+extracted text otherwise), and skips messages already imported, so importing
+the same file twice is idempotent.
+
+`send` accepts `cc` and `bcc`; both are stored on the message and delivered.
+`bcc` is carried by the SMTP envelope only and never written into the message,
+so blind copies stay invisible to the other recipients.
+
+`reply`, `reply-all` and `forward` build, store and deliver the outgoing
+message like `send` does, returning `{ message_id, thread_id, delivered }`.
+`reply-all` addresses the original sender and every recipient except the
+inbox itself, plus any `cc` you add; `forward` starts a new thread with a
+`Fwd:` subject and carries the original attachments into it.
+
+### Saved Searches
+
+Named filter sets stored per inbox. A saved search takes the same filters as
+the messages list (`query`, `labels`, `from`, `to`, `subject`, `before`,
+`after`, `threadId`) and can be run again at any time.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/v0/inboxes/:id/searches` | List saved searches |
+| `POST` | `/v0/inboxes/:id/searches` | Create a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id` | Get a saved search |
+| `GET` | `/v0/inboxes/:id/searches/:id/messages` | Run a saved search |
+| `DELETE` | `/v0/inboxes/:id/searches/:id` | Delete a saved search |
 
 ### Threads
 
@@ -145,7 +224,12 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 |--------|------|---------|
 | `GET` | `/v0/inboxes/:id/drafts` | List drafts |
 | `POST` | `/v0/inboxes/:id/drafts` | Create draft |
-| `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft |
+| `GET` | `/v0/inboxes/:id/drafts/:id/attachments/:id` | Download a draft attachment (by id or filename) |
+| `POST` | `/v0/inboxes/:id/drafts/:id/send` | Send draft (no request body needed) |
+
+Drafts and messages accept `body` as an alias for `text`. Sending a draft that
+has no `text`, `html` or attachments returns `400` instead of sending an empty
+message, and a missing or malformed JSON body returns `400`, never `500`.
 
 ### Webhooks
 
@@ -154,6 +238,7 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 | `GET` | `/v0/webhooks` | List webhooks |
 | `POST` | `/v0/webhooks` | Register webhook |
 | `GET` | `/v0/webhooks/:id` | Get webhook |
+| `GET` | `/v0/webhooks/:id/deliveries` | Delivery log (audit + retry history) |
 | `PATCH` | `/v0/webhooks/:id` | Update webhook |
 | `DELETE` | `/v0/webhooks/:id` | Delete webhook |
 
@@ -174,10 +259,28 @@ Webhooks can subscribe to these event types:
 |-------|-------------|
 | `message.received` | New email received |
 | `message.received.spam` | Spam email received |
+| `message.received.blocked` | Email blocked before delivery |
+| `message.received.unauthenticated` | Email that failed authentication |
 | `message.sent` | Email successfully sent |
 | `message.delivered` | Email delivered confirmation |
 | `message.bounced` | Email bounced |
 | `message.complained` | Spam complaint |
+| `message.rejected` | Email rejected |
+| `domain.verified` | Domain became ready for mail |
+
+Three of them are emitted today: `message.received` when inbound mail is
+stored; `message.sent` whenever an outbound send actually succeeds — `send`,
+`reply`, `reply-all`, `forward`, sending a draft and the scheduled cron (a
+message that is only stored, with no `send_email` binding, or whose send fails,
+produces no event); and `domain.verified` when a domain's status becomes
+`verified`, either because the DNS check passed (`POST /v0/domains/:id/verify`)
+or because an operator set `status: verified` over `PATCH`. Only webhooks
+subscribed to the event and scoped to the inbox are notified — for
+`domain.verified` that means a webhook with no inbox scope or one pinned to an
+inbox on that domain — and only a transition into `verified` emits the event,
+so re-verifying an already verified domain stays quiet. Events travel through
+the `mailgent-webhooks` queue, so the API never waits on your endpoint and
+failures are retried with backoff by the queue consumer.
 
 ### Reply Reconstruction
 

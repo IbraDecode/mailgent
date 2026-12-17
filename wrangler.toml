@@ -1,37 +1,45 @@
 name = "mailgent"
 main = "src/index.ts"
 compatibility_date = "2024-04-15"
-node_compat = true
+compatibility_flags = ["nodejs_compat"]
 
 # D1 Database
 [[d1_databases]]
 binding = "DB"
 database_name = "mailgent-db"
-database_id = "<your-database-id>"
+database_id = "9a11645a-51ec-4f72-9d05-ad6672ff21fb"
 
-# R2 Bucket
-[[r2_buckets]]
-binding = "STORAGE"
-bucket_name = "mailgent-storage"
+# S3-compatible object storage
+# Credentials are secrets: set with `wrangler secret put S3_ACCESS_KEY_ID` etc.
+# (or the S3_* variables in .dev.vars for local development)
 
 # Queue for webhook dispatch
-[[queues]]
+[[queues.producers]]
 binding = "WEBHOOK_QUEUE"
 queue = "mailgent-webhooks"
 
-# KV for API keys (optional, can use D1)
-# [[kv_namespaces]]
-# binding = "CACHE"
-# id = "<your-kv-id>"
+[[queues.consumers]]
+queue = "mailgent-webhooks"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+dead_letter_queue = "mailgent-webhooks-dlq"
 
 # Dev settings
 [dev]
 port = 8787
 local_protocol = "http"
 
+# Cron trigger: deliver scheduled messages and drafts
+[triggers]
+crons = ["*/5 * * * *"]
+
 # Environment variables
 [vars]
 MGENT_VERSION = "0.1.0"
+S3_ENDPOINT = "https://br-nameless-firefly-bifageih.storage.c-5.ap-southeast-1.aws.neon.tech"
+S3_BUCKET = "mailgent-storage"
+S3_REGION = "ap-southeast-1"
 
 # Production secrets (set via wrangler secret put)
 # MGENT_API_KEY_HASH - Hash of the initial API key

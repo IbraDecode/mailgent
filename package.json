@@ -10,8 +10,10 @@
     "test": "vitest",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest --coverage",
+    "test:e2e": "vitest --config vitest.e2e.config.ts --run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
+    "check:skills": "node scripts/check-skills.mjs",
     "db:migrate": "wrangler d1 migrations apply mailgent-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply mailgent-db --remote"
   },
@@ -27,13 +29,16 @@
     "@cloudflare/workers-types": "^4.20250415.0",
     "@typescript-eslint/eslint-plugin": "^7.0.0",
     "@typescript-eslint/parser": "^7.0.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^8.57.0",
     "typescript": "^5.4.0",
-    "vitest": "^1.4.0",
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2",
     "wrangler": "^4.0.0"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
+    "aws4fetch": "^1.0.20",
     "hono": "^4.6.0",
     "nanoid": "^5.0.0"
   }

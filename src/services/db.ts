@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { D1Database } from '@cloudflare/workers-types';
+import { encodePageToken, type PageCursor } from '../lib/pagination';
 
 // Helper to convert snake_case to camelCase
 function toCamelCase<T>(obj: Record<string, unknown>): T {
@@ -14,6 +15,13 @@ function toCamelCase<T>(obj: Record<string, unknown>): T {
   return result as T;
 }
 
+// Random token for DNS-based domain ownership verification
+function generateVerificationToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class DatabaseService {
   constructor(private db: D1Database) {}
 
@@ -21,26 +29,55 @@ export class DatabaseService {
   // API Keys
   // =============================================================================
 
+  private mapApiKey(row: Record<string, unknown>): import('../types').ApiKey {
+    const key = toCamelCase(row) as Record<string, unknown>;
+    const scopes = key.scopes ? JSON.parse(String(key.scopes)) : ['*'];
+    return {
+      ...(key as unknown as import('../types').ApiKey),
+      organizationId: (key.organizationId as string) ?? 'default',
+      scopes,
+    };
+  }
+
   async getApiKeyByHash(keyHash: string) {
     const result = await this.db
       .prepare('SELECT * FROM api_keys WHERE key_hash = ?')
       .bind(keyHash)
       .first();
     
-    return result ? toCamelCase(result) as import('../types').ApiKey : null;
+    return result ? this.mapApiKey(result) : null;
   }
 
-  async createApiKey(id: string, name: string, keyHash: string) {
+  // Pass organizationId to scope the lookup to one tenant; the API does, so a
+  // key from one organization can never be read or deleted by another.
+  async getApiKey(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM api_keys WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM api_keys WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
+
+    return result ? this.mapApiKey(result) : null;
+  }
+
+  async createApiKey(
+    id: string,
+    name: string,
+    keyHash: string,
+    options: { expiresAt?: number; scopes?: string[]; organizationId?: string } = {}
+  ) {
     const now = Date.now();
+    const scopes = options.scopes ?? ['*'];
+    const organizationId = options.organizationId ?? 'default';
     await this.db
       .prepare(`
-        INSERT INTO api_keys (id, name, key_hash, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO api_keys (id, name, key_hash, expires_at, scopes, organization_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .bind(id, name, keyHash, now)
+      .bind(id, name, keyHash, options.expiresAt ?? null, JSON.stringify(scopes), organizationId, now)
       .run();
 
-    return { id, name, keyHash, createdAt: now };
+    return { id, name, keyHash, scopes, expiresAt: options.expiresAt, organizationId, createdAt: now };
   }
 
   async updateApiKeyLastUsed(id: string) {
@@ -51,9 +88,16 @@ export class DatabaseService {
       .run();
   }
 
-  async listApiKeys(limit = 20, _pageToken?: string) {
-    let query = 'SELECT id, name, created_at, last_used_at FROM api_keys';
+  async listApiKeys(limit = 20, _pageToken?: string, organizationId?: string) {
+    let query = 'SELECT id, name, created_at, last_used_at, expires_at, scopes FROM api_keys';
     const bindings: (string | number)[] = [];
+
+    // The bootstrap check (does any key exist yet?) passes no organization and
+    // must stay global; every authenticated list is scoped to its tenant.
+    if (organizationId) {
+      query += ' WHERE organization_id = ?';
+      bindings.push(organizationId);
+    }
 
     if (limit) {
       query += ' LIMIT ?';
@@ -61,7 +105,7 @@ export class DatabaseService {
     }
 
     const results = await this.db.prepare(query).bind(...bindings).all();
-    const items = results.results.map(r => toCamelCase(r));
+    const items = results.results.map(r => this.mapApiKey(r));
 
     return {
       count: items.length,
@@ -84,26 +128,39 @@ export class DatabaseService {
     domain: string;
     displayName?: string;
     clientId?: string;
+    organizationId?: string;
   }) {
     // Check for idempotency via client_id (not implemented in this simple version)
     const now = Date.now();
     
     await this.db
       .prepare(`
-        INSERT INTO inboxes (id, username, domain, display_name, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO inboxes (id, username, domain, display_name, organization_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .bind(data.id, data.username, data.domain, data.displayName || null, now, now)
+      .bind(
+        data.id,
+        data.username,
+        data.domain,
+        data.displayName || null,
+        data.organizationId ?? 'default',
+        now,
+        now
+      )
       .run();
 
     return this.getInbox(data.id);
   }
 
-  async getInbox(id: string) {
-    const result = await this.db
-      .prepare('SELECT * FROM inboxes WHERE id = ?')
-      .bind(id)
-      .first();
+  // Pass organizationId to scope the lookup to one tenant; internal callers
+  // (the cron, inbound mail) omit it because they resolve the resource
+  // themselves rather than addressing it from an API key.
+  async getInbox(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM inboxes WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM inboxes WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
     
     if (!result) return null;
     
@@ -129,11 +186,24 @@ export class DatabaseService {
     } as import('../types').Inbox;
   }
 
-  async listInboxes(limit = 20, ascending = false) {
+  async listInboxes(
+    limit = 20,
+    ascending = false,
+    organizationId = 'default',
+    cursor?: PageCursor
+  ) {
     const order = ascending ? 'ASC' : 'DESC';
+    const cmp = ascending ? '>' : '<';
+    // Keyset continuation: rows strictly after the cursor in sort order,
+    // ties on created_at broken by id so no row is skipped or repeated.
+    const continuation = cursor
+      ? ` AND (created_at ${cmp} ? OR (created_at = ? AND id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
+
     const results = await this.db
-      .prepare(`SELECT * FROM inboxes ORDER BY created_at ${order} LIMIT ?`)
-      .bind(limit + 1)
+      .prepare(`SELECT * FROM inboxes WHERE organization_id = ?${continuation} ORDER BY created_at ${order}, id ${order} LIMIT ?`)
+      .bind(organizationId, ...continuationBindings, limit + 1)
       .all();
 
     const items = results.results.map(r => {
@@ -144,10 +214,16 @@ export class DatabaseService {
       };
     });
 
+    const data = items.slice(0, limit) as import('../types').Inbox[];
+    const last = data[data.length - 1];
+
     return {
-      count: items.length,
-      data: items.slice(0, limit) as import('../types').Inbox[],
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.createdAt, id: last.id })
+          : undefined,
     };
   }
 
@@ -173,6 +249,129 @@ export class DatabaseService {
 
   async deleteInbox(id: string) {
     await this.db.prepare('DELETE FROM inboxes WHERE id = ?').bind(id).run();
+  }
+
+  // =============================================================================
+  // Domains
+  // =============================================================================
+
+  async createDomain(data: { id: string; name: string; organizationId?: string; dkimPublicKey?: string }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO domains (id, name, status, dkim_public_key, verification_token, organization_id, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
+      `)
+      .bind(data.id, data.name, data.dkimPublicKey || null, generateVerificationToken(), data.organizationId ?? 'default', now, now)
+      .run();
+
+    return this.getDomain(data.id);
+  }
+
+  // Pass organizationId to scope the lookup to one tenant; the API paths do,
+  // while internal callers (create/update returns) resolve by id alone.
+  async getDomain(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM domains WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM domains WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  // organizationId is optional so the inbound mail handler can resolve a
+  // domain regardless of which tenant owns it - the address, not the caller,
+  // decides where the mail goes.
+  async getDomainByName(name: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM domains WHERE name = ? AND organization_id = ?'
+      : 'SELECT * FROM domains WHERE name = ?';
+    const bindings: string[] = organizationId ? [name, organizationId] : [name];
+    const result = await this.db.prepare(query).bind(...bindings).first();
+
+    return result ? (toCamelCase(result) as import('../types').Domain) : null;
+  }
+
+  async listDomains(limit = 20, ascending = false, organizationId = 'default') {
+    const order = ascending ? 'ASC' : 'DESC';
+    const results = await this.db
+      .prepare(`SELECT * FROM domains WHERE organization_id = ? ORDER BY created_at ${order} LIMIT ?`)
+      .bind(organizationId, limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r) as import('../types').Domain);
+  }
+
+  async updateDomain(
+    id: string,
+    data: { status?: import('../types').DomainStatus; dkimPublicKey?: string }
+  ) {
+    const now = Date.now();
+    const updates: string[] = ['updated_at = ?'];
+    const bindings: (string | number | null)[] = [now];
+
+    if (data.status !== undefined) {
+      updates.push('status = ?');
+      bindings.push(data.status);
+      if (data.status === 'verified') {
+        updates.push('verified_at = ?');
+        bindings.push(now);
+      }
+    }
+    if (data.dkimPublicKey !== undefined) {
+      updates.push('dkim_public_key = ?');
+      bindings.push(data.dkimPublicKey);
+    }
+
+    bindings.push(id);
+
+    await this.db
+      .prepare(`UPDATE domains SET ${updates.join(', ')} WHERE id = ?`)
+      .bind(...bindings)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  async deleteDomain(id: string) {
+    await this.db.prepare('DELETE FROM domains WHERE id = ?').bind(id).run();
+  }
+
+  async setDomainVerificationToken(id: string, token: string) {
+    await this.db
+      .prepare('UPDATE domains SET verification_token = ?, updated_at = ? WHERE id = ?')
+      .bind(token, Date.now(), id)
+      .run();
+
+    return this.getDomain(id);
+  }
+
+  // Returns the domain, generating its verification token on first use
+  async ensureDomainVerificationToken(id: string) {
+    const domain = await this.getDomain(id);
+    if (!domain || domain.verificationToken) return domain;
+    return this.setDomainVerificationToken(id, generateVerificationToken());
+  }
+
+  async countInboxesForDomain(domain: string) {
+    const result = await this.db
+      .prepare('SELECT COUNT(*) AS count FROM inboxes WHERE domain = ?')
+      .bind(domain)
+      .first();
+
+    return Number((result as { count?: number } | null)?.count ?? 0);
+  }
+
+  // Ids of every inbox on a domain, used to scope domain-level webhook events
+  // to the webhooks pinned to that domain's inboxes.
+  async listInboxIdsForDomain(domain: string) {
+    const results = await this.db
+      .prepare('SELECT id FROM inboxes WHERE domain = ?')
+      .bind(domain)
+      .all();
+
+    return results.results.map((r) => r.id as string);
   }
 
   // =============================================================================
@@ -212,22 +411,33 @@ export class DatabaseService {
       recipients?: string[];
       subject?: string[];
       ascending?: boolean;
+      cursor?: PageCursor;
     } = {}
   ) {
-    const { limit = 20, ascending = false } = options;
+    const { limit = 20, ascending = false, cursor } = options;
     const order = ascending ? 'ASC' : 'DESC';
-    
+    const cmp = ascending ? '>' : '<';
+    const continuation = cursor
+      ? ` AND (last_message_at ${cmp} ? OR (last_message_at = ? AND id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
+
     const results = await this.db
-      .prepare(`SELECT * FROM threads WHERE inbox_id = ? ORDER BY last_message_at ${order} LIMIT ?`)
-      .bind(inboxId, limit + 1)
+      .prepare(`SELECT * FROM threads WHERE inbox_id = ?${continuation} ORDER BY last_message_at ${order}, id ${order} LIMIT ?`)
+      .bind(inboxId, ...continuationBindings, limit + 1)
       .all();
 
     const items = results.results.map(r => toCamelCase(r) as import('../types').Thread);
+    const data = items.slice(0, limit);
+    const last = data[data.length - 1];
 
     return {
-      count: items.length,
-      data: items.slice(0, limit),
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.lastMessageAt, id: last.id })
+          : undefined,
     };
   }
 
@@ -272,8 +482,11 @@ export class DatabaseService {
     direction: 'inbound' | 'outbound';
     scheduledFor?: number;
     draftId?: string;
+    // Original timestamp when importing an old message; defaults to now
+    createdAt?: number;
   }) {
     const now = Date.now();
+    const createdAt = data.createdAt ?? now;
     
     await this.db
       .prepare(`
@@ -282,7 +495,7 @@ export class DatabaseService {
           from_, to_, cc, bcc, subject,
           body_r2_key, attachments,
           extracted_text, extracted_html,
-          references, labels, direction,
+          "references", labels, direction,
           scheduled_for, draft_id,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -307,7 +520,7 @@ export class DatabaseService {
         data.direction,
         data.scheduledFor || null,
         data.draftId || null,
-        now,
+        createdAt,
         now
       )
       .run();
@@ -338,30 +551,96 @@ export class DatabaseService {
     return this.mapMessage(result);
   }
 
-  async listMessages(
-    inboxId: string,
+  // WHERE clauses shared by message listing and full-text search.
+  private messageFilters(options: {
+    labels?: string[];
+    before?: number;
+    after?: number;
+    from?: string[];
+    to?: string[];
+    subject?: string[];
+    threadId?: string;
+  }): { where: string[]; bindings: (string | number)[] } {
+    const where: string[] = [];
+    const bindings: (string | number)[] = [];
+
+    if (options.threadId) {
+      where.push('m.thread_id = ?');
+      bindings.push(options.threadId);
+    }
+
+    // Every requested label must be present (AND semantics)
+    for (const label of options.labels ?? []) {
+      where.push('EXISTS (SELECT 1 FROM json_each(m.labels) WHERE json_each.value = ?)');
+      bindings.push(label);
+    }
+
+    if (options.before !== undefined) {
+      where.push('m.created_at < ?');
+      bindings.push(options.before);
+    }
+    if (options.after !== undefined) {
+      where.push('m.created_at > ?');
+      bindings.push(options.after);
+    }
+
+    for (const value of options.from ?? []) {
+      where.push('LOWER(m.from_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.to ?? []) {
+      where.push('LOWER(m.to_) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+    for (const value of options.subject ?? []) {
+      where.push('LOWER(m.subject) LIKE ?');
+      bindings.push(`%${value.toLowerCase()}%`);
+    }
+
+    return { where, bindings };
+  }
+
+  // Every message of an inbox, oldest first (used by the mailbox export)
+  async allMessagesForInbox(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM messages WHERE inbox_id = ? ORDER BY created_at ASC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapMessage(r));
+  }
+  async listMessages(    inboxId: string,
     options: {
       limit?: number;
       labels?: string[];
-      before?: string;
-      after?: string;
+      before?: number;
+      after?: number;
       from?: string[];
       to?: string[];
       subject?: string[];
+      threadId?: string;
       ascending?: boolean;
+      cursor?: PageCursor;
     } = {}
   ) {
-    const { limit = 20, ascending = false } = options;
+    const { limit = 20, ascending = false, cursor } = options;
     const order = ascending ? 'ASC' : 'DESC';
-    
+    const cmp = ascending ? '>' : '<';
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+    const continuation = cursor
+      ? ` AND (m.created_at ${cmp} ? OR (m.created_at = ? AND m.id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
-        WHERE m.inbox_id = ?
-        ORDER BY m.created_at ${order}
+        WHERE m.inbox_id = ?${filters}${continuation}
+        ORDER BY m.created_at ${order}, m.id ${order}
         LIMIT ?
       `)
-      .bind(inboxId, limit + 1)
+      .bind(inboxId, ...bindings, ...continuationBindings, limit + 1)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -369,23 +648,45 @@ export class DatabaseService {
       return msg;
     }));
 
+    const data = items.slice(0, limit) as import('../types').MessageListItem[];
+    const last = data[data.length - 1];
+
     return {
-      count: items.length,
-      data: items.slice(0, limit) as import('../types').MessageListItem[],
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.createdAt, id: last.id })
+          : undefined,
     };
   }
 
-  async searchMessages(inboxId: string, query: string, limit = 20) {
+  async searchMessages(
+    inboxId: string,
+    query: string,
+    limit = 20,
+    options: {
+      labels?: string[];
+      before?: number;
+      after?: number;
+      from?: string[];
+      to?: string[];
+      subject?: string[];
+      threadId?: string;
+    } = {}
+  ) {
+    const { where, bindings } = this.messageFilters(options);
+    const filters = where.map(w => ` AND ${w}`).join('');
+
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
         JOIN messages_fts fts ON m.rowid = fts.rowid
-        WHERE m.inbox_id = ? AND messages_fts MATCH ?
+        WHERE m.inbox_id = ? AND messages_fts MATCH ?${filters}
         ORDER BY rank
         LIMIT ?
       `)
-      .bind(inboxId, query, limit)
+      .bind(inboxId, query, ...bindings, limit)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -450,7 +751,7 @@ export class DatabaseService {
     const msg = this.mapMessage(row);
     // Extract preview from text (first 100 chars)
     const preview = msg.extractedText?.slice(0, 100) || msg.extractedText?.slice(0, 100);
-    const { bodyR2Key, attachments, extractedText, extractedHtml, ...rest } = msg;
+    const { bodyR2Key: _bodyR2Key, attachments: _attachments, extractedText: _extractedText, extractedHtml: _extractedHtml, ...rest } = msg;
     return {
       ...rest,
       preview,
@@ -599,6 +900,110 @@ export class DatabaseService {
     await this.db.prepare('DELETE FROM drafts WHERE id = ?').bind(id).run();
   }
 
+  // =============================================================================
+  // Saved searches
+  // =============================================================================
+
+  async createSavedSearch(data: {
+    id: string;
+    inboxId: string;
+    name: string;
+    params: import('../types').SavedSearchParams;
+  }) {
+    const now = Date.now();
+    await this.db
+      .prepare(`
+        INSERT INTO saved_searches (id, inbox_id, name, params, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .bind(data.id, data.inboxId, data.name, JSON.stringify(data.params), now, now)
+      .run();
+
+    return this.getSavedSearch(data.id);
+  }
+
+  async getSavedSearch(id: string) {
+    const result = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE id = ?')
+      .bind(id)
+      .first();
+
+    return result ? this.mapSavedSearch(result) : null;
+  }
+
+  async listSavedSearches(inboxId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM saved_searches WHERE inbox_id = ? ORDER BY created_at DESC')
+      .bind(inboxId)
+      .all();
+
+    return results.results.map(r => this.mapSavedSearch(r));
+  }
+
+  async deleteSavedSearch(id: string) {
+    await this.db.prepare('DELETE FROM saved_searches WHERE id = ?').bind(id).run();
+  }
+
+  private mapSavedSearch(row: Record<string, unknown>): import('../types').SavedSearch {
+    const search = toCamelCase(row) as Record<string, unknown>;
+    return {
+      id: search.id as string,
+      inboxId: search.inboxId as string,
+      name: search.name as string,
+      params: JSON.parse(String(search.params ?? '{}')),
+      createdAt: search.createdAt as number,
+      updatedAt: search.updatedAt as number,
+    };
+  }
+
+  // =============================================================================
+  // Scheduled messages
+  // =============================================================================
+
+  // Scheduled items whose retry backoff has not elapsed (or that gave up) are
+  // skipped, so a failing item is not retried on every cron run.
+  private async retryableIds(itemType: 'message' | 'draft'): Promise<string[]> {
+    const rows = await this.db
+      .prepare(
+        `SELECT item_id FROM scheduled_failures
+         WHERE item_type = ? AND (next_attempt_at IS NULL OR next_attempt_at > ?)`
+      )
+      .bind(itemType, Date.now())
+      .all();
+
+    return rows.results.map(r => String((r as { item_id: string }).item_id));
+  }
+
+  async getScheduledMessages() {
+    const now = Date.now();
+    const results = await this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE scheduled_for IS NOT NULL AND scheduled_for <= ? AND direction = 'outbound'`
+      )
+      .bind(now)
+      .all();
+
+    const waiting = new Set(await this.retryableIds('message'));
+    return results.results.map(r => this.mapMessage(r)).filter(m => !waiting.has(m.id));
+  }
+
+  // Clears the schedule and marks the message as sent
+  async markMessageSent(id: string) {
+    const row = await this.db
+      .prepare('SELECT labels FROM messages WHERE id = ?')
+      .bind(id)
+      .first();
+
+    const labels: string[] = row ? JSON.parse(String((row as { labels: string }).labels)) : [];
+    const updated = Array.from(new Set(labels.filter(l => l !== 'scheduled').concat('sent')));
+
+    await this.db
+      .prepare('UPDATE messages SET scheduled_for = NULL, labels = ?, updated_at = ? WHERE id = ?')
+      .bind(JSON.stringify(updated), Date.now(), id)
+      .run();
+  }
+
   async getScheduledDrafts() {
     const now = Date.now();
     const results = await this.db
@@ -606,15 +1011,107 @@ export class DatabaseService {
       .bind(now)
       .all();
 
-    return results.results.map(r => this.mapDraft(r));
+    const waiting = new Set(await this.retryableIds('draft'));
+    return results.results.map(r => this.mapDraft(r)).filter(d => !waiting.has(d.id));
+  }
+
+  // Records a failed delivery attempt (or bumps the attempt count) and sets
+  // when the cron may retry it next.
+  async recordScheduledFailure(data: {
+    itemId: string;
+    itemType: 'message' | 'draft';
+    error?: string;
+    nextAttemptAt?: number;
+  }) {
+    const now = Date.now();
+    await this.db
+      .prepare(
+        `INSERT INTO scheduled_failures (item_id, item_type, attempts, error, next_attempt_at, created_at, updated_at)
+         VALUES (?, ?, 1, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET
+           attempts = attempts + 1,
+           error = excluded.error,
+           next_attempt_at = excluded.next_attempt_at,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        data.itemId,
+        data.itemType,
+        data.error ?? null,
+        data.nextAttemptAt ?? null,
+        now,
+        now
+      )
+      .run();
+  }
+
+  async clearScheduledFailure(itemId: string) {
+    await this.db.prepare('DELETE FROM scheduled_failures WHERE item_id = ?').bind(itemId).run();
+  }
+
+  async getScheduledFailure(itemId: string) {
+    const row = await this.db
+      .prepare('SELECT * FROM scheduled_failures WHERE item_id = ?')
+      .bind(itemId)
+      .first();
+
+    return row ? (toCamelCase(row) as { attempts: number; nextAttemptAt?: number }) : null;
+  }
+
+  async listScheduledFailures() {
+    const results = await this.db
+      .prepare('SELECT * FROM scheduled_failures ORDER BY updated_at DESC')
+      .all();
+
+    return results.results.map(r => toCamelCase(r));
+  }
+
+  // =============================================================================
+  // Webhook deliveries (audit log)
+  // =============================================================================
+
+  async logWebhookDelivery(data: {
+    id: string;
+    webhookId: string;
+    eventType?: string;
+    success: boolean;
+    responseStatus?: number;
+    error?: string;
+  }) {
+    await this.db
+      .prepare(`
+        INSERT INTO webhook_deliveries (id, webhook_id, event_type, success, response_status, error, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .bind(
+        data.id,
+        data.webhookId,
+        data.eventType ?? null,
+        data.success ? 1 : 0,
+        data.responseStatus ?? null,
+        data.error ?? null,
+        Date.now()
+      )
+      .run();
+  }
+
+  async listWebhookDeliveries(webhookId: string, limit = 50) {
+    const results = await this.db
+      .prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(webhookId, limit)
+      .all();
+
+    return results.results.map(r => toCamelCase(r));
   }
 
   private mapDraft(row: Record<string, unknown>): import('../types').Draft {
     const draft = toCamelCase(row) as Record<string, unknown>;
+    // "to_" has no letter after the underscore, so toCamelCase keeps it as-is
+    const to = draft.to ?? draft.to_;
     return {
       id: draft.id as string,
       inboxId: draft.inboxId as string,
-      to: draft.to ? JSON.parse(draft.to as string) : undefined,
+      to: to ? JSON.parse(to as string) : undefined,
       cc: draft.cc ? JSON.parse(draft.cc as string) : undefined,
       bcc: draft.bcc ? JSON.parse(draft.bcc as string) : undefined,
       subject: draft.subject as string | undefined,
@@ -640,13 +1137,14 @@ export class DatabaseService {
     inboxIds?: string[];
     secret: string;
     clientId?: string;
+    organizationId?: string;
   }) {
     const now = Date.now();
     
     await this.db
       .prepare(`
-        INSERT INTO webhooks (id, url, event_types, inbox_ids, secret, client_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO webhooks (id, url, event_types, inbox_ids, secret, client_id, organization_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .bind(
         data.id,
@@ -655,6 +1153,7 @@ export class DatabaseService {
         data.inboxIds ? JSON.stringify(data.inboxIds) : null,
         data.secret,
         data.clientId || null,
+        data.organizationId ?? 'default',
         now,
         now
       )
@@ -663,16 +1162,20 @@ export class DatabaseService {
     return this.getWebhook(data.id);
   }
 
-  async getWebhook(id: string) {
-    const result = await this.db
-      .prepare('SELECT * FROM webhooks WHERE id = ?')
-      .bind(id)
-      .first();
+  async getWebhook(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM webhooks WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM webhooks WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
     
     return result ? this.mapWebhook(result) : null;
   }
 
   async getWebhookByUrl(url: string) {
+    // Global on purpose: webhooks.url carries a table-level UNIQUE constraint,
+    // so the pre-check must stay global or a cross-tenant duplicate would slip
+    // past it and fail the INSERT instead.
     const result = await this.db
       .prepare('SELECT * FROM webhooks WHERE url = ?')
       .bind(url)
@@ -681,10 +1184,10 @@ export class DatabaseService {
     return result ? this.mapWebhook(result) : null;
   }
 
-  async listWebhooks(limit = 20) {
+  async listWebhooks(limit = 20, organizationId = 'default') {
     const results = await this.db
-      .prepare('SELECT * FROM webhooks ORDER BY created_at DESC LIMIT ?')
-      .bind(limit)
+      .prepare('SELECT * FROM webhooks WHERE organization_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(organizationId, limit)
       .all();
 
     return {
@@ -693,16 +1196,31 @@ export class DatabaseService {
     };
   }
 
-  async getConnectedWebhooks(inboxId?: string) {
-    let query = 'SELECT * FROM webhooks WHERE status = ?';
-    const bindings: string[] = ['connected'];
+  // Webhooks that should hear about an inbox's events: they belong to the
+  // inbox's own organization - a webhook scoped to no inbox still only hears
+  // its own tenant - and are either unscoped or pinned to that inbox.
+  async getConnectedWebhooksForInbox(inboxId: string) {
+    const results = await this.db
+      .prepare(
+        `SELECT * FROM webhooks
+         WHERE status = ?
+           AND organization_id = (SELECT organization_id FROM inboxes WHERE id = ?)
+           AND (inbox_ids IS NULL OR inbox_ids = ? OR inbox_ids LIKE ?)`
+      )
+      .bind('connected', inboxId, inboxId, `%${inboxId}%`)
+      .all();
 
-    if (inboxId) {
-      query += ' AND (inbox_ids IS NULL OR inbox_ids = ? OR inbox_ids LIKE ?)';
-      bindings.push(inboxId, `%${inboxId}%`);
-    }
+    return results.results.map(r => this.mapWebhook(r));
+  }
 
-    const results = await this.db.prepare(query).bind(...bindings).all();
+  // Connected webhooks of one organization, for events that belong to no
+  // particular inbox (domain.verified).
+  async getConnectedWebhooks(organizationId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM webhooks WHERE status = ? AND organization_id = ?')
+      .bind('connected', organizationId)
+      .all();
+
     return results.results.map(r => this.mapWebhook(r));
   }
 
@@ -756,10 +1274,9 @@ export class DatabaseService {
     const now = Date.now();
     await this.db
       .prepare(`
-        UPDATE webhooks 
-        SET consecutive_failures = consecutive_failures + 1, 
+        UPDATE webhooks
+        SET consecutive_failures = consecutive_failures + 1,
             last_failure_at = ?,
-            status = CASE WHEN consecutive_failures >= 4 THEN 'disconnected' ELSE status END,
             updated_at = ?
         WHERE id = ?
       `)
@@ -791,6 +1308,7 @@ export class DatabaseService {
       consecutiveFailures: webhook.consecutiveFailures as number,
       lastFailureAt: webhook.lastFailureAt as number | undefined,
       clientId: webhook.clientId as string | undefined,
+      organizationId: webhook.organizationId as string | undefined,
       createdAt: webhook.createdAt as number,
       updatedAt: webhook.updatedAt as number,
     };

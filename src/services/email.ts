@@ -11,7 +11,9 @@ export class EmailService {
     from: string;
     to: string[];
     cc?: string[];
-    bcc?: string[];
+    // No `bcc` here on purpose: a Bcc header would leak blind copies into the
+    // message, so bcc recipients are carried by the SMTP envelope only
+    // (see services/outbound.ts).
     subject: string;
     text?: string;
     html?: string;
@@ -169,14 +171,12 @@ export class EmailService {
   // =============================================================================
 
   parseEmailAddress(input: string): { name?: string; email: string } {
-    const match = input.match(/^(?:"?([^"]*)"?\s?)?<?([^>]+)>?$/);
-    if (match) {
-      return {
-        name: match[1]?.trim() || undefined,
-        email: match[2].trim().toLowerCase(),
-      };
+    const angle = input.match(/^(.*?)<([^>]+)>\s*$/);
+    if (angle) {
+      const name = angle[1].trim().replace(/^"|"$/g, '').trim();
+      return { name: name || undefined, email: angle[2].trim().toLowerCase() };
     }
-    return { email: input.toLowerCase() };
+    return { email: input.trim().toLowerCase() };
   }
 
   // =============================================================================

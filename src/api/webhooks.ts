@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateWebhookRequest, UpdateWebhookRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, validateRequired } from '../lib/idempotency';
 import { generateWebhookSecret } from '../lib/signature';
 
@@ -15,27 +15,7 @@ const app = new Hono<{ Bindings: Env }>();
 // Middleware - Auth
 // =============================================================================
 
-app.use('/*', async (c, next): Promise<void> => {
-  const authHeader = c.req.header('Authorization');
-  if (!authHeader) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Authorization header required' });
-    return;
-  }
-  
-  const apiKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  const db = new DatabaseService(c.env.DB);
-  const keyHash = await hashApiKey(apiKey);
-  const keyRecord = await db.getApiKeyByHash(keyHash);
-  if (!keyRecord) {
-    c.status(401);
-    await c.json({ name: 'Error', message: 'Invalid API key' });
-    return;
-  }
-  
-  await db.updateApiKeyLastUsed(keyRecord.id);
-  await next();
-});
+app.use('/*', authMiddleware());
 
 // =============================================================================
 // List Webhooks
@@ -45,7 +25,7 @@ app.use('/*', async (c, next): Promise<void> => {
 app.get('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
-  const result = await db.listWebhooks(limit);
+  const result = await db.listWebhooks(limit, organizationOf(c));
   
   return c.json({ count: result.count, data: result.data });
 });
@@ -58,11 +38,28 @@ app.get('/', async (c) => {
 app.get('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
-  const webhook = await db.getWebhook(id);
+  const webhook = await db.getWebhook(id, organizationOf(c));
   
   if (!webhook) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
   
   return c.json(webhook);
+});
+
+// =============================================================================
+// Webhook delivery log
+// GET /v0/webhooks/:id/deliveries
+// =============================================================================
+
+app.get('/:id/deliveries', async (c) => {
+  const db = new DatabaseService(c.env.DB);
+  const webhook = await db.getWebhook(c.req.param('id'), organizationOf(c));
+
+  if (!webhook) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
+
+  const limit = Math.min(parseInt(c.req.query('limit') || '50', 10) || 50, 200);
+  const data = await db.listWebhookDeliveries(webhook.id, limit);
+
+  return c.json({ count: data.length, limit, data });
 });
 
 // =============================================================================
@@ -74,7 +71,7 @@ app.post('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const body = await c.req.json<CreateWebhookRequest>();
   
-  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'event_types']);
+  const validation = validateRequired(body as unknown as Record<string, unknown>, ['url', 'eventTypes']);
   if (!validation.valid) return c.json({ name: 'ValidationError', errors: validation.errors }, 400);
   
   try {
@@ -98,6 +95,13 @@ app.post('/', async (c) => {
   const existing = await db.getWebhookByUrl(body.url);
   if (existing) return c.json({ name: 'Error', message: 'Webhook with this URL already exists' }, 400);
   
+  if (body.inboxIds) {
+    for (const inboxId of body.inboxIds) {
+      const inbox = await db.getInbox(inboxId, organizationOf(c));
+      if (!inbox) return c.json({ name: 'ValidationError', errors: [{ field: 'inbox_ids', message: `Inbox not found: ${inboxId}` }] }, 400);
+    }
+  }
+  
   const secret = generateWebhookSecret();
   
   const webhook = await db.createWebhook({
@@ -107,6 +111,7 @@ app.post('/', async (c) => {
     inboxIds: body.inboxIds,
     secret,
     clientId: body.clientId,
+    organizationId: organizationOf(c),
   });
   
   return c.json(webhook, 201);
@@ -122,7 +127,7 @@ app.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json<UpdateWebhookRequest>();
   
-  const existing = await db.getWebhook(id);
+  const existing = await db.getWebhook(id, organizationOf(c));
   if (!existing) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
   
   if (body.eventTypes !== undefined) {
@@ -141,7 +146,7 @@ app.patch('/:id', async (c) => {
   
   if (body.addInboxIds) {
     for (const inboxId of body.addInboxIds) {
-      const inbox = await db.getInbox(inboxId);
+      const inbox = await db.getInbox(inboxId, organizationOf(c));
       if (!inbox) return c.json({ name: 'ValidationError', errors: [{ field: 'inbox_ids', message: `Inbox not found: ${inboxId}` }] }, 400);
     }
   }
@@ -159,7 +164,7 @@ app.delete('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
   
-  const existing = await db.getWebhook(id);
+  const existing = await db.getWebhook(id, organizationOf(c));
   if (!existing) return c.json({ name: 'Error', message: 'Webhook not found' }, 404);
   
   await db.deleteWebhook(id);
