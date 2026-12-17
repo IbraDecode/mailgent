@@ -8,6 +8,7 @@ import type { Env, CreateSavedSearchRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 import { filtersFromBody } from '../lib/filters';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -110,7 +111,14 @@ app.get('/:inboxId/searches/:searchId/messages', async (c) => {
     return c.json({ name: 'Error', message: 'Saved search not found' }, 404);
   }
 
-  const { limit, ascending } = parsePagination(c);
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
   const { query, ...filters } = search.params;
 
   if (query) {
@@ -118,7 +126,7 @@ app.get('/:inboxId/searches/:searchId/messages', async (c) => {
     return c.json({ count: result.count, limit, data: result.data });
   }
 
-  const result = await db.listMessages(inboxId, { limit, ascending, ...filters });
+  const result = await db.listMessages(inboxId, { limit, ascending, ...filters, cursor });
   return c.json({
     count: result.data.length,
     limit,

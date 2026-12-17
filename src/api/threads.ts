@@ -7,6 +7,7 @@ import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
 import { authMiddleware, organizationOf } from '../middleware/auth';
 import { parsePagination } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -28,8 +29,15 @@ app.get('/:inboxId/threads', async (c) => {
   const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
-  const { limit, ascending } = parsePagination(c);
-  const result = await db.listThreads(inboxId, { limit, ascending });
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
+  const result = await db.listThreads(inboxId, { limit, ascending, cursor });
   
   return c.json({
     count: result.data.length,

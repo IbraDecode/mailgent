@@ -106,6 +106,24 @@ curl -H "Authorization: Bearer your-api-key" https://your-worker.workers.dev/v0/
 
 > **Note**: API keys are only shown once at creation. Store them securely!
 
+### Pagination
+
+List endpoints (`/v0/inboxes`, `/v0/inboxes/:id/messages`,
+`/v0/inboxes/:id/threads` and the results of a saved search) return
+`next_page_token` whenever more rows exist. Send it back as `page_token` to
+fetch the following page:
+
+```bash
+curl -H "Authorization: Bearer $KEY" \
+  'https://your-worker.workers.dev/v0/inboxes?limit=20&page_token=...'
+```
+
+The token is an opaque keyset cursor over the list's sort order (ties broken by
+id), so pages never overlap or skip rows even when several rows share a
+timestamp. `limit` caps at 100, `ascending=true` reverses the order, and a
+malformed token is answered with `400` instead of silently restarting at page
+one.
+
 ### Inbound email
 
 `POST /inbound` accepts a raw RFC 822 message. When the deployment sets

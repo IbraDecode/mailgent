@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { D1Database } from '@cloudflare/workers-types';
+import { encodePageToken, type PageCursor } from '../lib/pagination';
 
 // Helper to convert snake_case to camelCase
 function toCamelCase<T>(obj: Record<string, unknown>): T {
@@ -185,11 +186,24 @@ export class DatabaseService {
     } as import('../types').Inbox;
   }
 
-  async listInboxes(limit = 20, ascending = false, organizationId = 'default') {
+  async listInboxes(
+    limit = 20,
+    ascending = false,
+    organizationId = 'default',
+    cursor?: PageCursor
+  ) {
     const order = ascending ? 'ASC' : 'DESC';
+    const cmp = ascending ? '>' : '<';
+    // Keyset continuation: rows strictly after the cursor in sort order,
+    // ties on created_at broken by id so no row is skipped or repeated.
+    const continuation = cursor
+      ? ` AND (created_at ${cmp} ? OR (created_at = ? AND id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
+
     const results = await this.db
-      .prepare(`SELECT * FROM inboxes WHERE organization_id = ? ORDER BY created_at ${order} LIMIT ?`)
-      .bind(organizationId, limit + 1)
+      .prepare(`SELECT * FROM inboxes WHERE organization_id = ?${continuation} ORDER BY created_at ${order}, id ${order} LIMIT ?`)
+      .bind(organizationId, ...continuationBindings, limit + 1)
       .all();
 
     const items = results.results.map(r => {
@@ -200,10 +214,16 @@ export class DatabaseService {
       };
     });
 
+    const data = items.slice(0, limit) as import('../types').Inbox[];
+    const last = data[data.length - 1];
+
     return {
-      count: items.length,
-      data: items.slice(0, limit) as import('../types').Inbox[],
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.createdAt, id: last.id })
+          : undefined,
     };
   }
 
@@ -391,22 +411,33 @@ export class DatabaseService {
       recipients?: string[];
       subject?: string[];
       ascending?: boolean;
+      cursor?: PageCursor;
     } = {}
   ) {
-    const { limit = 20, ascending = false } = options;
+    const { limit = 20, ascending = false, cursor } = options;
     const order = ascending ? 'ASC' : 'DESC';
-    
+    const cmp = ascending ? '>' : '<';
+    const continuation = cursor
+      ? ` AND (last_message_at ${cmp} ? OR (last_message_at = ? AND id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
+
     const results = await this.db
-      .prepare(`SELECT * FROM threads WHERE inbox_id = ? ORDER BY last_message_at ${order} LIMIT ?`)
-      .bind(inboxId, limit + 1)
+      .prepare(`SELECT * FROM threads WHERE inbox_id = ?${continuation} ORDER BY last_message_at ${order}, id ${order} LIMIT ?`)
+      .bind(inboxId, ...continuationBindings, limit + 1)
       .all();
 
     const items = results.results.map(r => toCamelCase(r) as import('../types').Thread);
+    const data = items.slice(0, limit);
+    const last = data[data.length - 1];
 
     return {
-      count: items.length,
-      data: items.slice(0, limit),
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.lastMessageAt, id: last.id })
+          : undefined,
     };
   }
 
@@ -589,21 +620,27 @@ export class DatabaseService {
       subject?: string[];
       threadId?: string;
       ascending?: boolean;
+      cursor?: PageCursor;
     } = {}
   ) {
-    const { limit = 20, ascending = false } = options;
+    const { limit = 20, ascending = false, cursor } = options;
     const order = ascending ? 'ASC' : 'DESC';
+    const cmp = ascending ? '>' : '<';
     const { where, bindings } = this.messageFilters(options);
     const filters = where.map(w => ` AND ${w}`).join('');
+    const continuation = cursor
+      ? ` AND (m.created_at ${cmp} ? OR (m.created_at = ? AND m.id ${cmp} ?))`
+      : '';
+    const continuationBindings = cursor ? [cursor.key, cursor.key, cursor.id] : [];
 
     const results = await this.db
       .prepare(`
         SELECT m.* FROM messages m
-        WHERE m.inbox_id = ?${filters}
-        ORDER BY m.created_at ${order}
+        WHERE m.inbox_id = ?${filters}${continuation}
+        ORDER BY m.created_at ${order}, m.id ${order}
         LIMIT ?
       `)
-      .bind(inboxId, ...bindings, limit + 1)
+      .bind(inboxId, ...bindings, ...continuationBindings, limit + 1)
       .all();
 
     const items = await Promise.all(results.results.map(async (r) => {
@@ -611,10 +648,16 @@ export class DatabaseService {
       return msg;
     }));
 
+    const data = items.slice(0, limit) as import('../types').MessageListItem[];
+    const last = data[data.length - 1];
+
     return {
-      count: items.length,
-      data: items.slice(0, limit) as import('../types').MessageListItem[],
-      nextPageToken: items.length > limit ? undefined : undefined,
+      count: data.length,
+      data,
+      nextPageToken:
+        items.length > limit && last
+          ? encodePageToken({ key: last.createdAt, id: last.id })
+          : undefined,
     };
   }
 

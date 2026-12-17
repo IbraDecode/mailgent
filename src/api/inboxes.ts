@@ -7,6 +7,7 @@ import type { Env, CreateInboxRequest, UpdateInboxRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -23,8 +24,15 @@ app.use('/*', authMiddleware());
 
 app.get('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const { limit, ascending } = parsePagination(c);
-  const result = await db.listInboxes(limit, ascending, organizationOf(c));
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
+  const result = await db.listInboxes(limit, ascending, organizationOf(c), cursor);
   
   return c.json({
     count: result.data.length,

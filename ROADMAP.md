@@ -81,6 +81,13 @@ dikerjakan sendiri-sendiri.
   (verifikasi ulang domain yang sudah `verified` diam); cakupan webhook tanpa
   `inbox_ids` atau yang diikat ke inbox pada domain itu menerimanya, webhook
   terputus dilewati, dan kegagalan queue dicatat tanpa menggagalkan request.
+- [x] Paginasi list: `next_page_token` sebelumnya selalu kosong (placeholder
+  `undefined` di `DatabaseService`), jadi klien tidak pernah bisa halaman
+  lanjut. Kini `page_token` berjalan di `/v0/inboxes`,
+  `/v0/inboxes/:id/messages`, `/v0/inboxes/:id/threads` dan hasil saved search
+  memakai keyset cursor opaque (`src/lib/pagination.ts`) dengan tie-break id,
+  sehingga halaman tidak pernah melewatkan atau mengulang baris walau
+  `created_at`/`last_message_at` sama; token rusak dijawab `400`.
 
 ## Bug yang diketahui
 

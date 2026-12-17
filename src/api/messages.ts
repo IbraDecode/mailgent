@@ -12,6 +12,7 @@ import { EmailService } from '../services/email';
 import { reconstructReply, buildForwardedText, buildForwardedHtml } from '../services/quote';
 import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
+import { pageCursorFrom } from '../lib/pagination';
 import { base64ToBytes, bytesToBase64, sanitizeAttachmentFilename } from '../lib/attachments';
 import { filtersFromQuery } from '../lib/filters';
 import { SystemLabels } from '../types';
@@ -36,7 +37,14 @@ app.get('/:inboxId/messages', async (c) => {
   const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
-  const { limit, ascending } = parsePagination(c);
+  const { limit, pageToken, ascending } = parsePagination(c);
+  const { cursor, invalid } = pageCursorFrom(pageToken);
+  if (invalid) {
+    return c.json(
+      { name: 'ValidationError', errors: [{ field: 'page_token', message: 'Invalid page token' }] },
+      400
+    );
+  }
   const { params, error } = filtersFromQuery(c);
   if (error) {
     return c.json({ name: 'ValidationError', errors: [{ field: 'filters', message: error }] }, 400);
@@ -50,7 +58,7 @@ app.get('/:inboxId/messages', async (c) => {
     return c.json({ count: result.count, limit, data: result.data });
   }
 
-  const result = await db.listMessages(inboxId, { limit, ascending, ...filters });
+  const result = await db.listMessages(inboxId, { limit, ascending, ...filters, cursor });
   
   return c.json({
     count: result.data.length,
