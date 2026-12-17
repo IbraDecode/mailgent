@@ -47,6 +47,18 @@ export class DatabaseService {
     return result ? this.mapApiKey(result) : null;
   }
 
+  // Pass organizationId to scope the lookup to one tenant; the API does, so a
+  // key from one organization can never be read or deleted by another.
+  async getApiKey(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM api_keys WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM api_keys WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
+
+    return result ? this.mapApiKey(result) : null;
+  }
+
   async createApiKey(
     id: string,
     name: string,
@@ -75,9 +87,16 @@ export class DatabaseService {
       .run();
   }
 
-  async listApiKeys(limit = 20, _pageToken?: string) {
+  async listApiKeys(limit = 20, _pageToken?: string, organizationId?: string) {
     let query = 'SELECT id, name, created_at, last_used_at, expires_at, scopes FROM api_keys';
     const bindings: (string | number)[] = [];
+
+    // The bootstrap check (does any key exist yet?) passes no organization and
+    // must stay global; every authenticated list is scoped to its tenant.
+    if (organizationId) {
+      query += ' WHERE organization_id = ?';
+      bindings.push(organizationId);
+    }
 
     if (limit) {
       query += ' LIMIT ?';
@@ -108,26 +127,39 @@ export class DatabaseService {
     domain: string;
     displayName?: string;
     clientId?: string;
+    organizationId?: string;
   }) {
     // Check for idempotency via client_id (not implemented in this simple version)
     const now = Date.now();
     
     await this.db
       .prepare(`
-        INSERT INTO inboxes (id, username, domain, display_name, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO inboxes (id, username, domain, display_name, organization_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `)
-      .bind(data.id, data.username, data.domain, data.displayName || null, now, now)
+      .bind(
+        data.id,
+        data.username,
+        data.domain,
+        data.displayName || null,
+        data.organizationId ?? 'default',
+        now,
+        now
+      )
       .run();
 
     return this.getInbox(data.id);
   }
 
-  async getInbox(id: string) {
-    const result = await this.db
-      .prepare('SELECT * FROM inboxes WHERE id = ?')
-      .bind(id)
-      .first();
+  // Pass organizationId to scope the lookup to one tenant; internal callers
+  // (the cron, inbound mail) omit it because they resolve the resource
+  // themselves rather than addressing it from an API key.
+  async getInbox(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM inboxes WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM inboxes WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
     
     if (!result) return null;
     
@@ -153,11 +185,11 @@ export class DatabaseService {
     } as import('../types').Inbox;
   }
 
-  async listInboxes(limit = 20, ascending = false) {
+  async listInboxes(limit = 20, ascending = false, organizationId = 'default') {
     const order = ascending ? 'ASC' : 'DESC';
     const results = await this.db
-      .prepare(`SELECT * FROM inboxes ORDER BY created_at ${order} LIMIT ?`)
-      .bind(limit + 1)
+      .prepare(`SELECT * FROM inboxes WHERE organization_id = ? ORDER BY created_at ${order} LIMIT ?`)
+      .bind(organizationId, limit + 1)
       .all();
 
     const items = results.results.map(r => {
@@ -216,20 +248,27 @@ export class DatabaseService {
     return this.getDomain(data.id);
   }
 
-  async getDomain(id: string) {
-    const result = await this.db
-      .prepare('SELECT * FROM domains WHERE id = ?')
-      .bind(id)
-      .first();
+  // Pass organizationId to scope the lookup to one tenant; the API paths do,
+  // while internal callers (create/update returns) resolve by id alone.
+  async getDomain(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM domains WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM domains WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
 
     return result ? (toCamelCase(result) as import('../types').Domain) : null;
   }
 
-  async getDomainByName(name: string, organizationId = 'default') {
-    const result = await this.db
-      .prepare('SELECT * FROM domains WHERE name = ? AND organization_id = ?')
-      .bind(name, organizationId)
-      .first();
+  // organizationId is optional so the inbound mail handler can resolve a
+  // domain regardless of which tenant owns it - the address, not the caller,
+  // decides where the mail goes.
+  async getDomainByName(name: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM domains WHERE name = ? AND organization_id = ?'
+      : 'SELECT * FROM domains WHERE name = ?';
+    const bindings: string[] = organizationId ? [name, organizationId] : [name];
+    const result = await this.db.prepare(query).bind(...bindings).first();
 
     return result ? (toCamelCase(result) as import('../types').Domain) : null;
   }
@@ -1055,13 +1094,14 @@ export class DatabaseService {
     inboxIds?: string[];
     secret: string;
     clientId?: string;
+    organizationId?: string;
   }) {
     const now = Date.now();
     
     await this.db
       .prepare(`
-        INSERT INTO webhooks (id, url, event_types, inbox_ids, secret, client_id, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO webhooks (id, url, event_types, inbox_ids, secret, client_id, organization_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .bind(
         data.id,
@@ -1070,6 +1110,7 @@ export class DatabaseService {
         data.inboxIds ? JSON.stringify(data.inboxIds) : null,
         data.secret,
         data.clientId || null,
+        data.organizationId ?? 'default',
         now,
         now
       )
@@ -1078,16 +1119,20 @@ export class DatabaseService {
     return this.getWebhook(data.id);
   }
 
-  async getWebhook(id: string) {
-    const result = await this.db
-      .prepare('SELECT * FROM webhooks WHERE id = ?')
-      .bind(id)
-      .first();
+  async getWebhook(id: string, organizationId?: string) {
+    const query = organizationId
+      ? 'SELECT * FROM webhooks WHERE id = ? AND organization_id = ?'
+      : 'SELECT * FROM webhooks WHERE id = ?';
+    const bindings: string[] = organizationId ? [id, organizationId] : [id];
+    const result = await this.db.prepare(query).bind(...bindings).first();
     
     return result ? this.mapWebhook(result) : null;
   }
 
   async getWebhookByUrl(url: string) {
+    // Global on purpose: webhooks.url carries a table-level UNIQUE constraint,
+    // so the pre-check must stay global or a cross-tenant duplicate would slip
+    // past it and fail the INSERT instead.
     const result = await this.db
       .prepare('SELECT * FROM webhooks WHERE url = ?')
       .bind(url)
@@ -1096,10 +1141,10 @@ export class DatabaseService {
     return result ? this.mapWebhook(result) : null;
   }
 
-  async listWebhooks(limit = 20) {
+  async listWebhooks(limit = 20, organizationId = 'default') {
     const results = await this.db
-      .prepare('SELECT * FROM webhooks ORDER BY created_at DESC LIMIT ?')
-      .bind(limit)
+      .prepare('SELECT * FROM webhooks WHERE organization_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(organizationId, limit)
       .all();
 
     return {
@@ -1108,16 +1153,31 @@ export class DatabaseService {
     };
   }
 
-  async getConnectedWebhooks(inboxId?: string) {
-    let query = 'SELECT * FROM webhooks WHERE status = ?';
-    const bindings: string[] = ['connected'];
+  // Webhooks that should hear about an inbox's events: they belong to the
+  // inbox's own organization - a webhook scoped to no inbox still only hears
+  // its own tenant - and are either unscoped or pinned to that inbox.
+  async getConnectedWebhooksForInbox(inboxId: string) {
+    const results = await this.db
+      .prepare(
+        `SELECT * FROM webhooks
+         WHERE status = ?
+           AND organization_id = (SELECT organization_id FROM inboxes WHERE id = ?)
+           AND (inbox_ids IS NULL OR inbox_ids = ? OR inbox_ids LIKE ?)`
+      )
+      .bind('connected', inboxId, inboxId, `%${inboxId}%`)
+      .all();
 
-    if (inboxId) {
-      query += ' AND (inbox_ids IS NULL OR inbox_ids = ? OR inbox_ids LIKE ?)';
-      bindings.push(inboxId, `%${inboxId}%`);
-    }
+    return results.results.map(r => this.mapWebhook(r));
+  }
 
-    const results = await this.db.prepare(query).bind(...bindings).all();
+  // Connected webhooks of one organization, for events that belong to no
+  // particular inbox (domain.verified).
+  async getConnectedWebhooks(organizationId: string) {
+    const results = await this.db
+      .prepare('SELECT * FROM webhooks WHERE status = ? AND organization_id = ?')
+      .bind('connected', organizationId)
+      .all();
+
     return results.results.map(r => this.mapWebhook(r));
   }
 
@@ -1205,6 +1265,7 @@ export class DatabaseService {
       consecutiveFailures: webhook.consecutiveFailures as number,
       lastFailureAt: webhook.lastFailureAt as number | undefined,
       clientId: webhook.clientId as string | undefined,
+      organizationId: webhook.organizationId as string | undefined,
       createdAt: webhook.createdAt as number,
       updatedAt: webhook.updatedAt as number,
     };

@@ -115,7 +115,7 @@ export async function queueInboxEvent(
   inboxId: string,
   payload: WebhookPayload
 ): Promise<number> {
-  const webhooks = await db.getConnectedWebhooks(inboxId);
+  const webhooks = await db.getConnectedWebhooksForInbox(inboxId);
   let queued = 0;
 
   for (const webhook of webhooks) {
@@ -173,7 +173,7 @@ export async function queueDomainVerified(
   method: 'txt' | 'mx' | 'manual'
 ): Promise<number> {
   const inboxIds = new Set(await db.listInboxIdsForDomain(domain.name));
-  const webhooks = await db.getConnectedWebhooks();
+  const webhooks = await db.getConnectedWebhooks(domain.organizationId ?? 'default');
 
   const payload: WebhookPayload = {
     type: 'event',

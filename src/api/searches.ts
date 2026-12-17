@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateSavedSearchRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 import { filtersFromBody } from '../lib/filters';
 
@@ -27,7 +27,7 @@ app.get('/:inboxId/searches', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const data = await db.listSavedSearches(inboxId);
@@ -44,7 +44,7 @@ app.post('/:inboxId/searches', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const body = await c.req.json<CreateSavedSearchRequest>().catch(() => ({} as CreateSavedSearchRequest));
@@ -81,6 +81,9 @@ app.post('/:inboxId/searches', async (c) => {
 app.get('/:inboxId/searches/:searchId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, searchId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
 
   const search = await db.getSavedSearch(searchId);
   if (!search || search.inboxId !== inboxId) {
@@ -98,6 +101,9 @@ app.get('/:inboxId/searches/:searchId', async (c) => {
 app.get('/:inboxId/searches/:searchId/messages', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, searchId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
 
   const search = await db.getSavedSearch(searchId);
   if (!search || search.inboxId !== inboxId) {
@@ -129,6 +135,9 @@ app.get('/:inboxId/searches/:searchId/messages', async (c) => {
 app.delete('/:inboxId/searches/:searchId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, searchId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
 
   const search = await db.getSavedSearch(searchId);
   if (!search || search.inboxId !== inboxId) {

@@ -52,6 +52,7 @@ export interface Inbox {
   email: string;
   displayName?: string;
   status: 'active' | 'suspended';
+  organizationId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -68,6 +69,7 @@ export interface Domain {
   status: DomainStatus;
   dkimPublicKey?: string;
   verificationToken?: string;
+  organizationId?: string;
   createdAt: number;
   verifiedAt?: number;
   updatedAt: number;
@@ -338,6 +340,7 @@ export interface Webhook {
   consecutiveFailures: number;
   lastFailureAt?: number;
   clientId?: string;
+  organizationId?: string;
   createdAt: number;
   updatedAt: number;
 }

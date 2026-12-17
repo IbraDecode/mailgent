@@ -64,7 +64,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function createInbox() {
+async function createInbox(username = 'agent') {
   const domain = await request(env, '/v0/domains', {
     ...json({ name: 'example.com' }),
     headers,
@@ -75,7 +75,7 @@ async function createInbox() {
     body: JSON.stringify({ status: 'verified' }),
   });
   const res = await request(env, '/v0/inboxes', {
-    ...json({ username: 'agent', domain: 'example.com' }),
+    ...json({ username, domain: 'example.com' }),
     headers,
   });
   expect(res.status).toBe(201);
@@ -188,7 +188,10 @@ describe('message.sent webhooks', () => {
 
   it('skips webhooks scoped to a different inbox', async () => {
     const inbox = await createInbox();
-    await registerWebhook(['message.sent'], ['ibx_elsewhere']);
+    // Registration only accepts real inboxes of the caller's organization, so
+    // the "different inbox" is a second one rather than a made-up id.
+    const other = await createInbox('bystander');
+    await registerWebhook(['message.sent'], [other.id]);
     deliverSuccessfully();
 
     await request(env, `/v0/inboxes/${inbox.id}/messages/send`, {

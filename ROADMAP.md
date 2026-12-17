@@ -27,6 +27,15 @@ dikerjakan sendiri-sendiri.
 ## Multi-tenancy & keamanan
 
 - [x] Organisasi/tenant di atas API key (tabel organizations, key punya organization_id, domain & inbox terisolasi per organisasi).
+- [x] Isolasi tenant ditegakkan di semua jalur API: `migrations/010_tenant_isolation.sql`
+  menambahkan `organization_id` ke `inboxes` dan `webhooks` (backfill mengikuti
+  domain pemilik), setiap route men-gate `:inboxId`, webhook, dan API key dengan
+  organisasi pemanggil — termasuk route nested messages/threads/drafts/searches
+  yang sebelumnya hanya mencocokkan `inboxId` dari URL — pembuatan webhook
+  memvalidasi `inbox_ids` milik tenant, key baru mewarisi organisasi pembuatnya
+  (list dan delete key pun per-organisasi), dan inbox yang diprovision otomatis
+  dari email masuk mengikuti organisasi domainnya. Duplikat nama domain dan URL
+  webhook tetap unik global karena constraint di skema.
 - [x] Rate limiting per API key (fixed window di D1, `RATE_LIMIT_PER_MINUTE`).
 - [x] Expiry & scope API key (`*`, `read`, `write`); rotasi = buat key baru lalu hapus yang lama.
 - [x] Autentikasi request inbound (verifikasi signature provider): `POST /inbound`

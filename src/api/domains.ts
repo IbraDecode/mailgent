@@ -6,7 +6,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateDomainRequest, UpdateDomainRequest, DomainStatus } from '../types';
 import { DatabaseService } from '../services/db';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 import { domainDnsRecords, checkDomainDns } from '../services/dns';
 import { queueDomainVerified } from '../services/webhook';
@@ -58,14 +58,17 @@ app.post('/', async (c) => {
     );
   }
 
-  if (await db.getDomainByName(name, c.get('identity')?.organizationId ?? 'default')) {
+  // Domain names are globally unique, so the duplicate check must be too:
+  // scoping it to the caller's organization would let another tenant's name
+  // through to the INSERT and fail on the unique constraint instead.
+  if (await db.getDomainByName(name)) {
     return c.json({ name: 'Error', message: 'Domain already exists' }, 400);
   }
 
   const domain = await db.createDomain({
     id: generateId('dom'),
     name,
-    organizationId: c.get('identity')?.organizationId ?? 'default',
+    organizationId: organizationOf(c),
   });
   return c.json(domain, 201);
 });
@@ -77,7 +80,7 @@ app.post('/', async (c) => {
 
 app.get('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  const domain = await db.getDomain(c.req.param('id'));
+  const domain = await db.getDomain(c.req.param('id'), organizationOf(c));
 
   if (!domain) {
     return c.json({ name: 'Error', message: 'Domain not found' }, 404);
@@ -96,7 +99,7 @@ app.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json<UpdateDomainRequest>().catch(() => ({} as UpdateDomainRequest));
 
-  const existing = await db.getDomain(id);
+  const existing = await db.getDomain(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Domain not found' }, 404);
   }
@@ -155,7 +158,7 @@ app.delete('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
 
-  const existing = await db.getDomain(id);
+  const existing = await db.getDomain(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Domain not found' }, 404);
   }
@@ -179,7 +182,7 @@ app.delete('/:id', async (c) => {
 
 app.get('/:id/dns', async (c) => {
   const db = new DatabaseService(c.env.DB);
-  let domain = await db.getDomain(c.req.param('id'));
+  let domain = await db.getDomain(c.req.param('id'), organizationOf(c));
 
   if (!domain) {
     return c.json({ name: 'Error', message: 'Domain not found' }, 404);
@@ -210,7 +213,7 @@ app.post('/:id/verify', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
 
-  let domain = await db.getDomain(id);
+  let domain = await db.getDomain(id, organizationOf(c));
   if (!domain) {
     return c.json({ name: 'Error', message: 'Domain not found' }, 404);
   }

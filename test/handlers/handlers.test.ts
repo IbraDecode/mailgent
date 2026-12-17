@@ -83,6 +83,24 @@ describe('Inbound email handler', () => {
     expect(inbox.rows).toHaveLength(1);
   });
 
+  it('gives a provisioned inbox the organization that owns its domain', async () => {
+    await env.DB._client.execute({
+      sql: `INSERT INTO domains (id, name, status, organization_id, created_at, updated_at)
+            VALUES (?, ?, 'verified', ?, ?, ?)`,
+      args: ['dom_org', 'tenant.com', 'org_tenant', Date.now(), Date.now()],
+    });
+
+    const res = await postInbound(env, rawEmail({ To: 'hello@tenant.com' }));
+    expect(res.status).toBe(200);
+
+    const inbox = await env.DB._client.execute({
+      sql: 'SELECT organization_id FROM inboxes WHERE username = ? AND domain = ?',
+      args: ['hello', 'tenant.com'],
+    });
+    expect(inbox.rows).toHaveLength(1);
+    expect(inbox.rows[0].organization_id).toBe('org_tenant');
+  });
+
   it('stores a received message and saves the raw body', async () => {
     const res = await postInbound(env, rawEmail());
     expect(res.status).toBe(200);

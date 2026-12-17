@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import type { Env, CreateDraftRequest, UpdateDraftRequest } from '../types';
 import { DatabaseService } from '../services/db';
 import { sendDraft } from '../services/sender';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parseDate, validateEmails } from '../lib/idempotency';
 import {
   assignAttachmentIds,
@@ -32,7 +32,7 @@ app.get('/:inboxId/drafts', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
@@ -50,7 +50,7 @@ app.get('/:inboxId/drafts/:draftId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId } = c.req.param();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const draft = await db.getDraft(draftId);
@@ -71,7 +71,7 @@ app.post('/:inboxId/drafts', async (c) => {
   const inboxId = c.req.param('inboxId');
   const body = await c.req.json<CreateDraftRequest>();
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   if (body.to) {
@@ -124,6 +124,9 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
   const { inboxId, draftId } = c.req.param();
   const body = await c.req.json<UpdateDraftRequest>();
   
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Draft not found' }, 404);
@@ -155,6 +158,9 @@ app.patch('/:inboxId/drafts/:draftId', async (c) => {
 app.delete('/:inboxId/drafts/:draftId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {
@@ -177,7 +183,7 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
   // The body is optional: a draft can be sent as-is
   const body = await c.req.json<{ to?: string | string[] } | undefined>().catch(() => undefined);
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const draft = await db.getDraft(draftId);
@@ -217,6 +223,9 @@ app.post('/:inboxId/drafts/:draftId/send', async (c) => {
 app.get('/:inboxId/drafts/:draftId/attachments/:attachmentId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, draftId, attachmentId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const draft = await db.getDraft(draftId);
   if (!draft || draft.inboxId !== inboxId) {

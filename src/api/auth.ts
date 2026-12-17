@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env } from '../types';
 import { DatabaseService } from '../services/db';
-import { hashApiKey, authMiddleware } from '../middleware/auth';
+import { hashApiKey, authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parseDate } from '../lib/idempotency';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -53,7 +53,7 @@ app.get('/me', async (c) => {
 app.get('/api-keys', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
-  const result = await db.listApiKeys(limit);
+  const result = await db.listApiKeys(limit, undefined, organizationOf(c));
   
   return c.json({ count: result.count, data: result.data });
 });
@@ -91,6 +91,9 @@ app.post('/api-keys', async (c) => {
   const apiKey = await db.createApiKey(generateId('key'), body.name, keyHash, {
     expiresAt,
     scopes: body.scopes,
+    // A key joins the organization of the key that minted it (or the default
+    // organization when the very first key is created unauthenticated).
+    organizationId: organizationOf(c),
   });
   
   return c.json({
@@ -111,6 +114,11 @@ app.delete('/api-keys/:id', async (c) => {
   const currentKey = c.get('apiKey');
   if (currentKey?.id === id) {
     return c.json({ name: 'Error', message: 'Cannot delete the currently active API key' }, 400);
+  }
+  
+  const target = await db.getApiKey(id, organizationOf(c));
+  if (!target) {
+    return c.json({ name: 'Error', message: 'API key not found' }, 404);
   }
   
   await db.deleteApiKey(id);

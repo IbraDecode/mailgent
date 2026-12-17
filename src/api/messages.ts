@@ -10,7 +10,7 @@ import { sendOutboundEmail } from '../services/outbound';
 import { queueMessageSent } from '../services/webhook';
 import { EmailService } from '../services/email';
 import { reconstructReply, buildForwardedText, buildForwardedHtml } from '../services/quote';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, parseDate, validateRequired, validateEmails } from '../lib/idempotency';
 import { base64ToBytes, bytesToBase64, sanitizeAttachmentFilename } from '../lib/attachments';
 import { filtersFromQuery } from '../lib/filters';
@@ -33,7 +33,7 @@ app.get('/:inboxId/messages', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const { limit, ascending } = parsePagination(c);
@@ -72,7 +72,7 @@ app.get('/:inboxId/messages/search', async (c) => {
   
   if (!query) return c.json({ name: 'Error', message: 'Query parameter q is required' }, 400);
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const limit = Math.min(parseInt(c.req.query('limit') || '20', 10), 100);
@@ -92,7 +92,7 @@ app.get('/:inboxId/messages/export', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const inboxId = c.req.param('inboxId');
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const messages = await db.allMessagesForInbox(inboxId);
@@ -158,7 +158,7 @@ app.post('/:inboxId/messages/import', async (c) => {
   const storage = createStorage(c.env);
   const inboxId = c.req.param('inboxId');
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const lines = (await c.req.text())
@@ -316,6 +316,9 @@ app.post('/:inboxId/messages/import', async (c) => {
 app.get('/:inboxId/messages/:messageId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { inboxId, messageId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {
@@ -334,6 +337,9 @@ app.get('/:inboxId/messages/:messageId/raw', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const storage = createStorage(c.env);
   const { inboxId, messageId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {
@@ -358,7 +364,7 @@ app.post('/:inboxId/messages/send', async (c) => {
   const body = await c.req.json<SendMessageRequest>();
   const text = body.text ?? body.body;
   
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const to = Array.isArray(body.to) ? body.to : [body.to];
@@ -489,7 +495,7 @@ app.post('/:inboxId/messages/:messageId/reply', async (c) => {
     }, 400);
   }
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   
   const originalMessage = await db.getMessage(messageId);
@@ -591,7 +597,7 @@ app.post('/:inboxId/messages/:messageId/reply-all', async (c) => {
     }, 400);
   }
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const originalMessage = await db.getMessage(messageId);
@@ -708,7 +714,7 @@ app.post('/:inboxId/messages/:messageId/forward', async (c) => {
     }, 400);
   }
 
-  const inbox = await db.getInbox(inboxId);
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
   if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
 
   const originalMessage = await db.getMessage(messageId);
@@ -807,6 +813,9 @@ app.patch('/:inboxId/messages/:messageId', async (c) => {
   const { inboxId, messageId } = c.req.param();
   const body = await c.req.json<UpdateMessageRequest>();
   
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {
     return c.json({ name: 'Error', message: 'Message not found' }, 404);
@@ -825,6 +834,9 @@ app.delete('/:inboxId/messages/:messageId', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const storage = createStorage(c.env);
   const { inboxId, messageId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {
@@ -847,6 +859,9 @@ app.get('/:inboxId/messages/:messageId/attachments/:attachmentId', async (c) => 
   const db = new DatabaseService(c.env.DB);
   const storage = createStorage(c.env);
   const { inboxId, messageId, attachmentId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+  
   
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {
@@ -884,6 +899,9 @@ app.get('/:inboxId/messages/:messageId/attachments/:attachmentId/url', async (c)
   const db = new DatabaseService(c.env.DB);
   const storage = createStorage(c.env);
   const { inboxId, messageId, attachmentId } = c.req.param();
+  const inbox = await db.getInbox(inboxId, organizationOf(c));
+  if (!inbox) return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
+
 
   const message = await db.getMessage(messageId);
   if (!message || message.inboxId !== inboxId) {

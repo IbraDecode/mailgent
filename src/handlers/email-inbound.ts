@@ -70,7 +70,14 @@ export async function processInboundEmail(
       // A verified domain accepts any recipient: provision the inbox on demand
       const domainRecord = await db.getDomainByName(toDomain || '');
       if (domainRecord?.status === 'verified') {
-        inbox = await db.createInbox({ id: generateId('ibx'), username: toUser, domain: toDomain });
+        // The inbox joins the domain's organization, so auto-provisioned
+        // addresses land with the tenant that owns the domain.
+        inbox = await db.createInbox({
+          id: generateId('ibx'),
+          username: toUser,
+          domain: toDomain,
+          organizationId: domainRecord.organizationId ?? 'default',
+        });
       }
     }
     
@@ -187,7 +194,7 @@ async function dispatchWebhooks(
   inboxId: string,
   payload: WebhookPayload
 ) {
-  const webhooks = await db.getConnectedWebhooks(inboxId);
+  const webhooks = await db.getConnectedWebhooksForInbox(inboxId);
 
   for (const webhook of webhooks) {
     if (!webhook.eventTypes.includes(payload.eventType)) continue;

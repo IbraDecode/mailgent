@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { Env, CreateInboxRequest, UpdateInboxRequest } from '../types';
 import { DatabaseService } from '../services/db';
-import { authMiddleware } from '../middleware/auth';
+import { authMiddleware, organizationOf } from '../middleware/auth';
 import { generateId, parsePagination, validateRequired } from '../lib/idempotency';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -24,7 +24,7 @@ app.use('/*', authMiddleware());
 app.get('/', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const { limit, ascending } = parsePagination(c);
-  const result = await db.listInboxes(limit, ascending);
+  const result = await db.listInboxes(limit, ascending, organizationOf(c));
   
   return c.json({
     count: result.data.length,
@@ -54,7 +54,7 @@ app.post('/', async (c) => {
   const domain = (body.domain || 'mailgent.local').toLowerCase();
 
   if (domain !== 'mailgent.local') {
-    const registered = await db.getDomainByName(domain, c.get('identity')?.organizationId ?? 'default');
+    const registered = await db.getDomainByName(domain, organizationOf(c));
     if (!registered || registered.status !== 'verified') {
       return c.json(
         { name: 'Error', message: `Domain ${domain} is not registered or not verified` },
@@ -76,6 +76,7 @@ app.post('/', async (c) => {
     domain: domain.toLowerCase(),
     displayName: body.displayName,
     clientId: body.clientId,
+    organizationId: organizationOf(c),
   });
   
   return c.json(inbox, 201);
@@ -89,7 +90,7 @@ app.post('/', async (c) => {
 app.get('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
-  const inbox = await db.getInbox(id);
+  const inbox = await db.getInbox(id, organizationOf(c));
   
   if (!inbox) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
@@ -108,7 +109,7 @@ app.patch('/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.json<UpdateInboxRequest>();
   
-  const existing = await db.getInbox(id);
+  const existing = await db.getInbox(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   }
@@ -130,7 +131,7 @@ app.delete('/:id', async (c) => {
   const db = new DatabaseService(c.env.DB);
   const id = c.req.param('id');
   
-  const existing = await db.getInbox(id);
+  const existing = await db.getInbox(id, organizationOf(c));
   if (!existing) {
     return c.json({ name: 'Error', message: 'Inbox not found' }, 404);
   }

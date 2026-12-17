@@ -23,6 +23,12 @@ export async function hashApiKey(apiKey: string): Promise<string> {
   return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// The organization the authenticated request acts for. Every tenant-scoped
+// lookup filters on it, so one organization never sees another's rows.
+export function organizationOf(c: Context<{ Bindings: Env }>): string {
+  return c.get('identity')?.organizationId ?? 'default';
+}
+
 // Auth middleware: validates the API key, its expiry and its scopes
 export function authMiddleware() {
   return async (c: Context<{ Bindings: Env }>, next: Next): Promise<Response | void> => {
